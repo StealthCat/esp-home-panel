@@ -126,7 +126,7 @@ static esp_err_t read_ca(char **pem, size_t *size)
         *size = 0;
         err = ESP_OK;
     } else if (err == ESP_OK) {
-        if (*size < 2 || *size > CA_PEM_MAX + 1) err = ESP_ERR_INVALID_SIZE;
+        if (*size < 2 || *size > CA_PEM_MAX + 2) err = ESP_ERR_INVALID_SIZE;
         else if (pem) {
             *pem = malloc(*size);
             err = *pem ? nvs_get_blob(nvs, "ota_ca", *pem, size) : ESP_ERR_NO_MEM;
@@ -149,7 +149,7 @@ bool auto_update_has_ca(void)
  * anything but whitespace after it is refused so a chain is never half-used.
  * On success, start and cert_length delimit the certificate block (END line included).
  */
-static const char *check_ca(const char *pem, size_t length, size_t *start, size_t *cert_length)
+static const char *check_ca(char *pem, size_t length, size_t *start, size_t *cert_length)
 {
     static const char begin[] = "-----BEGIN CERTIFICATE-----";
     static const char end[] = "-----END CERTIFICATE-----";
@@ -167,13 +167,13 @@ static const char *check_ca(const char *pem, size_t length, size_t *start, size_
     mbedtls_x509_crt crt;
     mbedtls_x509_crt_init(&crt);
     char saved = pem[*start + *cert_length];
-    ((char *)pem)[*start + *cert_length] = 0; /* parse only the block */
+    pem[*start + *cert_length] = 0; /* parse only the block */
     const char *problem = NULL;
     if (mbedtls_x509_crt_parse(&crt, (const unsigned char *)head, *cert_length + 1) != 0)
         problem = "The certificate could not be parsed.";
     else if (!mbedtls_x509_crt_get_ca_istrue(&crt))
         problem = "This is not a CA certificate (it lacks basicConstraints CA:TRUE). Upload the issuing CA instead.";
-    ((char *)pem)[*start + *cert_length] = saved;
+    pem[*start + *cert_length] = saved;
     mbedtls_x509_crt_free(&crt);
     return problem;
 }
@@ -309,8 +309,14 @@ static esp_err_t download(esp_http_client_handle_t client, const esp_partition_t
         goto done;
     }
     const char *installed = esp_app_get_description()->version;
-    if (!panel_version_newer(candidate.version, installed)) {
-        info->state = panel_version_newer(installed, candidate.version) ? REMOTE_OLDER : REMOTE_CURRENT;
+    int order;
+    if (!panel_version_compare(candidate.version, installed, &order)) {
+        info->state = REMOTE_ERROR;
+        snprintf(info->detail, sizeof(info->detail), "Cannot compare versions: expected MAJOR.MINOR.PATCH");
+        goto done;
+    }
+    if (order <= 0) {
+        info->state = order < 0 ? REMOTE_OLDER : REMOTE_CURRENT;
         err = ESP_OK;
         goto done;
     }
@@ -357,9 +363,9 @@ done:
     return err;
 }
 
-static void check_source(void)
+static void check_source(unsigned revision)
 {
-    auto_update_remote_t info = {.size = -1};
+    auto_update_remote_t info = {.size = -1, .revision = revision};
     char url[UPDATE_URL_CAP];
     auto_update_read_url(url);
     if (!url[0]) {
@@ -419,9 +425,12 @@ out:
 esp_err_t auto_update_check_now(httpd_req_t *req)
 {
     if (!authorize_change(req)) return ESP_FAIL;
-    atomic_fetch_add(&source_revision, 1);
+    unsigned revision = atomic_fetch_add(&source_revision, 1) + 1;
+    char reply[48];
+    snprintf(reply, sizeof(reply), "{\"revision\":%u}", revision);
+    httpd_resp_set_type(req, "application/json");
     httpd_resp_set_status(req, "202 Accepted");
-    return httpd_resp_sendstr(req, "Checking");
+    return httpd_resp_sendstr(req, reply);
 }
 
 static void update_task(void *arg)
@@ -435,7 +444,7 @@ static void update_task(void *arg)
             esp_ota_img_states_t state;
             if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) != ESP_OK ||
                 state != ESP_OTA_IMG_PENDING_VERIFY) {
-                check_source();
+                check_source(revision);
                 checked_revision = revision;
                 next_check = esp_timer_get_time() + CHECK_INTERVAL_US;
             }

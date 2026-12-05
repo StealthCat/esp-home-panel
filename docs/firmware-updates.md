@@ -92,14 +92,29 @@ be established by host mocks alone.
 
 ## Automatic updates
 
-Install a version with automatic updates once, using the existing browser upload on OTA-capable panels. Open **Firmware Update**, enter a stable HTTPS URL pointing directly to the production panel's application `firmware.bin`, and select **Save update URL**. Leave it blank to disable. The URL survives restarts and is cleared by a configuration reset.
+### Configure the update source
 
-Serve the binary with HTTP 200, its Content-Length and a valid HTTPS certificate for the hostname in the URL. The panel uses the ESP-IDF public CA bundle by default. For a private CA, upload its public PEM certificate (one CA certificate, up to 4 KiB) under **HTTPS certificate authority** before saving the URL. Text before the `-----BEGIN CERTIFICATE-----` line (a byte-order mark, or `subject=`/`issuer=` lines from `openssl x509 -text`) is ignored and only the certificate block is stored; a file with more than one certificate is refused. The uploaded CA replaces the built-in roots for firmware downloads only. It survives reboots. Select **Use built-in authorities** to remove it, or upload a replacement when rotating the CA. The server should present its leaf certificate and any required intermediates. Use a direct static file endpoint without redirects, an HTML download page or a ZIP wrapper. Publish a completed binary atomically at that URL after verifying the release. A merged USB image and a Wokwi build are unsuitable.
+1. Install firmware with automatic update support. An OTA-capable panel can receive this first build through the browser uploader.
+2. If your update host uses a private CA, use **HTTPS certificate authority → Upload CA certificate**. Choose the issuing CA's public certificate in PEM format (one certificate, up to 4 KiB). The panel accepts an optional BOM or OpenSSL metadata before the certificate. The server must supply any required intermediate certificates.
+3. Under **Automatic updates**, enter the direct HTTPS URL for the production application `firmware.bin` and select **Save update URL**. The panel checks after saving. **Check now** also triggers a check and installs a newer compatible image.
 
-Once connected, the panel reads the image header after boot or a source change and every two hours thereafter. An offline panel checks when connectivity returns. A higher numeric version for the same project and chip is written into the inactive slot, verified and booted automatically. The existing startup checks confirm it or trigger rollback. Failed downloads retry on the next interval. The last image rejected by boot rollback is skipped while its invalid partition record is available.
+The URL and CA survive reboot. Clear and save the URL to turn automatic updates off. **Use built-in authorities** restores the public CA bundle for firmware downloads. A configuration reset clears both settings.
 
-### What the panel found on the server
+### Host the binary
 
-**Firmware on update server** on the Firmware Update page shows the result of the most recent check: the version, project and build ID of the image at the URL, its size, when it was checked and what the panel decided: up to date, older (ignored), installing, previously rolled back (skipped), not firmware for this panel, or why the check failed (for example the HTTP status, a missing Content-Length or an HTTPS error). **Check now** runs a check within a few seconds instead of waiting for the two-hourly schedule; if the server has a newer version it is installed and the panel restarts. The result is kept in memory and refreshed by the first check after each boot.
+Serve the complete application image with HTTP 200, its `Content-Length`, and a TLS certificate valid for the configured hostname. Publish each verified version atomically at that URL. Redirects, release web pages, artifact ZIPs and merged USB images cannot be used as the source.
+
+### Read the check result
+
+**Firmware on update server** shows the remote version, build ID, download size and age of the last check. The panel reads the header before writing flash.
+
+| Result | Panel behavior |
+| --- | --- |
+| Same or older version | Displays the server version and keeps running the installed image. |
+| Newer compatible version | Writes the inactive slot, verifies the image and restarts. Startup checks then confirm it or trigger rollback. |
+| Previously rolled-back build | Skips the build while its invalid partition record is available. |
+| Incompatible image or check error | Leaves the running firmware in place and displays the reason, such as an invalid version, HTTP error or TLS connection failure. |
+
+Checks run after boot or source changes and every two hours while online. If a scheduled check falls while the panel is offline, it runs after connectivity returns. The last result is kept in memory until the next check or reboot.
 
 Automatic updates are not yet signature-checked; see [code-signing-plan.md](code-signing-plan.md).

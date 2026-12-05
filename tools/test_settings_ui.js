@@ -10,6 +10,12 @@ const html=execFileSync('python',[path.join(__dirname,'render_web_config.py')],{
 const firmware=fs.readFileSync(path.join(root,'main/firmware.html'),'utf8');
 const output=process.env.PANEL_UI_OUTPUT||'/tmp/panel-settings-check';fs.mkdirSync(output,{recursive:true});
 (async()=>{
+ const version=fs.readFileSync(path.join(root,'version.txt'),'utf8').trim();
+ const build='19fc8b42d7610a3e'.repeat(4);
+ const firmwareStatus={version,project:'esp_home_panel_7c',build,pending:false,max_size:7340032,token:'test',
+  update_url:'https://updates.example.com/panel/firmware.bin',custom_ca:true,remote_revision:1,
+  remote_state:'current',remote_version:version,remote_project:'esp_home_panel_7c',remote_build:build,
+  remote_size:3670016,remote_age_s:720};
  const browser=await chromium.launch({headless:true});
  const context=await browser.newContext({viewport:{width:1280,height:950}});
  let sent=null,failSave=false,rebootRequest=null;const errors=[];
@@ -17,7 +23,7 @@ const output=process.env.PANEL_UI_OUTPUT||'/tmp/panel-settings-check';fs.mkdirSy
   const request=route.request(),url=new URL(request.url());
   if(url.pathname==='/reboot'){rebootRequest={method:request.method(),body:request.postData()};return route.fulfill({contentType:'text/html',body:'<h2>Panel rebooting</h2>'});}
   if(url.pathname==='/save'){sent=new URLSearchParams(request.postData());return route.fulfill({status:failSave?400:200,contentType:'text/html',body:failSave?'Invalid configuration':'<h2>Configuration saved</h2>'});}
-  if(url.pathname==='/firmware/status')return route.fulfill({json:{version:'test',build:'aabbccdd',pending:false,max_size:7340032,token:'test'}});
+  if(url.pathname==='/firmware/status')return route.fulfill({json:firmwareStatus});
   return route.fulfill({contentType:'text/html',body:url.pathname==='/firmware'?firmware:html});
  });
  const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
@@ -117,7 +123,13 @@ const output=process.env.PANEL_UI_OUTPUT||'/tmp/panel-settings-check';fs.mkdirSy
  await page.getByRole('button',{name:'Reboot',exact:true}).click();
  await page.getByRole('heading',{name:'Panel rebooting'}).waitFor();
  assert.deepEqual(rebootRequest,{method:'POST',body:'csrf=test-csrf'});
- await page.goto('http://panel.test/firmware');await page.screenshot({path:path.join(output,'firmware-390.png'),fullPage:true});
+ await page.goto('http://panel.test/firmware');
+ await page.getByText('Up to date: the server has the installed version',{exact:true}).waitFor();
+ for(const width of [1280,390]){
+  await page.setViewportSize({width,height:950});
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`overflow: firmware/${width}`);
+  await page.screenshot({path:path.join(output,`firmware-${width}.png`),fullPage:true});
+ }
  assert.deepEqual(errors,[]);
  const plain=await browser.newContext({javaScriptEnabled:false});await plain.route('**/*',r=>r.fulfill({contentType:'text/html',body:html}));const fallback=await plain.newPage();await fallback.goto('http://panel.test/');assert(await fallback.locator('[name=hostname]').isVisible());assert(await fallback.locator('[name=presence_address]').isVisible());assert(await fallback.locator('#save-settings').isEnabled());
  await browser.close();console.log('Settings browser checks passed: tabs, keyboard, labels, editing, validation, save errors, payloads, reset, mobile layout and no-JS fallback');

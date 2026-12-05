@@ -106,6 +106,7 @@ static void add_remote_status(cJSON *json)
 {
     auto_update_remote_t remote;
     auto_update_remote(&remote);
+    cJSON_AddNumberToObject(json, "remote_revision", remote.revision);
     cJSON_AddStringToObject(json, "remote_state", auto_update_remote_state_name(remote.state));
     cJSON_AddStringToObject(json, "remote_detail", remote.detail);
     cJSON_AddNumberToObject(json, "remote_http", remote.http_status);

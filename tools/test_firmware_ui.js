@@ -25,7 +25,7 @@ async function fixture(states=[ready], upload={status:200, responseText:'{"build
     document:{getElementById:id=>{assert.ok(nodes[id],`Unknown element ${id}`);return nodes[id];}},
     window:{addEventListener(){}}, confirm:()=>true, AbortSignal,
     setTimeout:fn=>{queueMicrotask(fn);}, XMLHttpRequest:XHR,
-    fetch:async(url,options)=>{if(options.method==='POST'){posts.push({url,options});return {ok:true};}const value=states.length?states.shift():last;if(value.error)return {ok:false,status:value.error};return {ok:true,json:async()=>value};}
+    fetch:async(url,options)=>{if(options.method==='POST'){posts.push({url,options});return {ok:true,json:async()=>({revision:2})};}const value=states.length?states.shift():last;if(value.error)return {ok:false,status:value.error};return {ok:true,json:async()=>value};}
   });
   const settle=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
   await settle();
@@ -63,7 +63,7 @@ async function fixture(states=[ready], upload={status:200, responseText:'{"build
   assert.equal(f.nodes['remote-size'].textContent,'2.00 MiB');
   assert.equal(f.nodes['remote-age'].textContent,'10 min ago');
   assert.equal(f.nodes['check-now'].disabled,false);
-  f=await fixture([{...ready,remote_state:'not_checked',remote_age_s:-1},{...remote,remote_state:'current',remote_version:'test',remote_build:'aaaa',remote_age_s:0}]);
+  f=await fixture([{...ready,remote_state:'not_checked',remote_age_s:-1},{...remote,remote_revision:1,remote_age_s:0},{...remote,remote_revision:2,remote_state:'current',remote_version:'test',remote_build:'aaaa',remote_age_s:0}]);
   assert.equal(f.nodes['remote-age'].textContent,'Never');assert.equal(f.nodes['remote-version'].textContent,'—');
   await f.nodes['check-now'].events.click();
   assert.equal(f.posts[0].url,'/firmware/check');assert.equal(f.posts[0].options.headers['X-OTA-Token'],'before');

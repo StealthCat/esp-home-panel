@@ -7,6 +7,7 @@
 <a href="/#system">← System settings</a><header><h1>Firmware Update</h1><p>Update your panel over Wi-Fi. Your saved settings stay in place.</p></header>
 <section class="card"><h2>Installed firmware</h2><dl><dt>Version</dt><dd id="version">Loading…</dd><dt>Build</dt><dd id="build">—</dd><dt>Boot status</dt><dd id="boot">—</dd></dl></section>
 <section class="card"><h2>Firmware on update server</h2><dl><dt>Status</dt><dd id="remote-state">Loading…</dd><dt>Version</dt><dd id="remote-version">—</dd><dt>Build</dt><dd id="remote-build">—</dd><dt>Size</dt><dd id="remote-size">—</dd><dt>Last checked</dt><dd id="remote-age">—</dd></dl>
+<p>A check installs newer compatible firmware and restarts the panel.</p>
 <div class="actions"><button class="secondary" id="check-now" disabled>Check now</button></div><p id="check-status" role="status" aria-live="polite"></p></section>
 <section class="card"><h2>Automatic updates</h2><label for="source">Firmware image URL</label>
 <input id="source" type="url" maxlength="511" placeholder="https://updates.example.com/panel/firmware.bin" disabled>
@@ -41,17 +42,22 @@ function showRemote(data){
   $('remote-age').textContent=ago(data.remote_age_s??-1);
 }
 async function checkNow(){
-  const button=$('check-now'),result=$('check-status'),started=Date.now();
+  const button=$('check-now'),result=$('check-status'),bootToken=info.token;
   button.disabled=true;result.textContent='Checking the update server…';
   try{
     const response=await fetch('/firmware/check',{method:'POST',headers:{'X-OTA-Token':info.token}});
     if(!response.ok)throw Error(await response.text());
+    const {revision}=await response.json();
     const deadline=Date.now()+45000;
     while(Date.now()<deadline){
       await new Promise(resolve=>setTimeout(resolve,2000));
       const data=await fetchStatus();
-      /* Done once the last check is newer than the click. */
-      if(data.remote_age_s>=0&&data.remote_age_s*1000<=Date.now()-started&&data.remote_state!=='installing'){info=data;showRemote(data);result.textContent='Check complete.';return;}
+      if(data.token!==bootToken){await load();result.textContent='Panel restarted. See the installed firmware above.';return;}
+      if(data.remote_revision>=revision){
+        info=data;showRemote(data);
+        result.textContent=data.remote_state==='installing'?'Installing firmware. The panel will restart.':'Check complete.';
+        return;
+      }
     }
     result.textContent='The check is taking longer than expected; reload later to see the result.';
   }catch(error){result.textContent=error.message;}

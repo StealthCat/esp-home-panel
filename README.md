@@ -1,6 +1,6 @@
 # ESP Home Panel
 
-A themed, 7-inch touchscreen controller for Home Assistant, built with ESP-IDF and LVGL for Waveshare ESP32-S3 displays. Control lights, a ceiling fan and an Alexa-compatible media player; view local weather; and configure the panel from a browser.
+A themed, 7-inch touchscreen controller for Home Assistant, built with ESP-IDF and LVGL for Waveshare ESP32-S3 displays. Control lights, a ceiling fan and an Alexa-compatible media player from the panel. View local weather on screen and manage settings and firmware from a browser.
 
 [Getting started](#getting-started) · [Screenshots](#screenshots) · [Documentation](#documentation) · [License](#license)
 
@@ -11,13 +11,13 @@ A themed, 7-inch touchscreen controller for Home Assistant, built with ESP-IDF a
 - **Home Assistant over MQTT:** discovery, state synchronization and separate topic namespaces for multiple panels. The included bridge package maps panel commands to your existing entities.
 - **Direct weather:** Ambient Weather or Weather Underground observations, optional Open-Meteo or Weather Underground forecasts, and Now, Outlook and Station views.
 - **Optional sensors:** VEML7700 illuminance and Gravity C4001 SEN0610 occupancy, with MQTT discovery, presence wake and supported-hardware automatic brightness.
-- **Browser administration:** six settings tabs, DHCP hostname/mDNS discovery, restart/reset controls and authenticated firmware uploads with startup rollback support.
+- **Browser administration:** six settings tabs, DHCP hostname/mDNS discovery, restart/reset controls, manual firmware uploads and scheduled HTTPS updates with startup rollback.
 
 This is standalone ESP-IDF firmware, not an ESPHome YAML configuration. Home Assistant performs device actions; the panel does not connect directly to Tapo or Alexa services.
 
 ## Screenshots
 
-Captured from the production LVGL UI and web settings handler using host fixtures and sample data. These are software-rendered screenshots, not photographs of a physical panel.
+The panel and browser screenshots show the production interfaces with sample data.
 
 | Classic | Soccer |
 | --- | --- |
@@ -55,13 +55,12 @@ You will also need USB power and a data-capable cable for initial flashing, a 2.
 
 ### 1. Build and flash over USB
 
-Install Python and [PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/index.html), then run:
+With Python and Git installed, build and flash the panel with [PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/index.html).
 
 ```sh
 git clone https://github.com/StealthCat/esp-home-panel.git
 cd esp-home-panel
 python -m pip install platformio==6.1.18
-pio run -e waveshare-7c-box
 pio run -e waveshare-7c-box -t upload
 pio device monitor -b 115200
 ```
@@ -114,11 +113,27 @@ Keep the runtime base topic and discovery prefix separate. If you change the run
 
 ## Firmware updates
 
-After the initial full USB flash, open **System → Firmware Update** and upload `.pio/build/waveshare-7c-box/firmware.bin`. An administrator password is required.
+After the first full USB installation, sign in as **admin** and open **System → Open firmware updater**. The page shows the installed build alongside the last result from the update server.
 
-The [firmware workflow](https://github.com/StealthCat/esp-home-panel/actions/workflows/build-firmware.yml) also provides an `esp-home-panel-ota-<commit>` artifact after successful builds. Extract its application `firmware.bin`; do not upload the ZIP, bootloader, partition table or Wokwi/merged image.
+| To… | On the firmware page |
+| --- | --- |
+| Install a local build | Choose the application `firmware.bin` under **Upload an update**, then select **Upload & restart**. |
+| Enable automatic updates | If the host uses a private CA, upload its public PEM certificate first (one CA, up to 4 KiB). Save a direct HTTPS URL to the application binary. |
+| Check immediately | Select **Check now**. A newer compatible version installs automatically and restarts the panel. |
+| Disable automatic updates | Clear the firmware image URL and select **Save update URL**. |
 
-Updates preserve saved settings. Partition-table or bootloader changes still require USB. Read the [update and recovery guide](docs/firmware-updates.md) for startup checks, rollback limits and on-device validation. When upgrading controls, update the Home Assistant bridge package alongside the firmware.
+The panel checks after boot, after a source or CA change, and every two hours while online. Host the raw binary at a stable URL that returns HTTP 200 and `Content-Length` and serves the file directly without redirects. An update preserves panel settings. Changes to the bootloader or partition table require USB.
+
+Build locally to get `.pio/build/waveshare-7c-box/firmware.bin`, or extract it from the `esp-home-panel-ota-<commit>` artifact of a successful [firmware build](https://github.com/StealthCat/esp-home-panel/actions/workflows/build-firmware.yml). See the [firmware guide](docs/firmware-updates.md) for certificate setup, verification and rollback.
+
+<details>
+<summary>Firmware page on desktop and mobile</summary>
+
+![Firmware updater showing the installed build, server result, update URL and CA controls](docs/screenshots/firmware-desktop.png)
+
+[View the mobile screenshot](docs/screenshots/firmware-mobile.png)
+
+</details>
 
 ## Documentation
 
@@ -135,6 +150,8 @@ Updates preserve saved settings. Partition-table or bootloader changes still req
 | [Release checklist](docs/releasing.md) | Source, licensing, build and hardware verification |
 
 ## Development
+
+The firmware embeds the numeric version from [version.txt](version.txt). Firmware changes follow the [versioning rules](AGENTS.md) and [release checklist](docs/releasing.md).
 
 Application code lives in `main/`, artwork in `assets/`, and host checks in `tools/` and `tests/host/`. Useful starting checks:
 

@@ -18,6 +18,7 @@ typedef enum {
 
 typedef struct {
     auto_update_remote_state_t state;
+    unsigned revision;       /* source/check request handled by this result */
     bool has_image;         /* version/project/build below are valid */
     char version[32];
     char project[32];
