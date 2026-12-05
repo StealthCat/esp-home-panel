@@ -9,18 +9,19 @@
 /* SEN0610 register protocol: DFRobot/DFRobot_C4001, src/DFRobot_C4001.*.
  * Presence mode only. All multi-byte parameters are little-endian.
  * Commands settle across loop iterations; no blocking conversion delays.
+ * As in that driver's I2C path, settings are written and saved while the
+ * radar runs; it is only started if it reports that it is not running.
  */
 #define REG_STATUS 0x00
 #define REG_CONTROL 0x01
 #define REG_COMMAND 0x02
 #define REG_RESULT 0x10
 #define REG_CONFIG 0x20
-#define CMD_STOP 0x33
 #define CMD_START 0x55
 #define CMD_SAVE 0x5c
 #define CMD_CHANGE_MODE 0x3b
 
-typedef enum { CHECK_MODE, STOPPED, VERIFY_CONFIG, STARTED, RUNNING } stage_t;
+typedef enum { CHECK_MODE, VERIFY_CONFIG, STARTED, RUNNING } stage_t;
 static stage_t s_stage;
 static i2c_master_dev_handle_t s_device;
 static int64_t s_due_us = 2000000; /* let the radar boot before configuration */
@@ -30,11 +31,11 @@ static presence_diagnostic_t s_diagnostic = {.reason = "Waiting for first radar 
 static const char *TAG = "c4001";
 static const char *s_logged_reason; /* reasons are static strings */
 static esp_err_t s_error;      /* last failed I2C transfer in this poll */
-static unsigned s_stop_retries;
-/* After a stop command some radars do not answer for longer than the 200 ms
- * DFRobot's library waits. Ask again for up to 3 s before starting over:
- * starting over repeats the stop command and can fail the same way forever. */
-#define STOP_STATUS_RETRIES 14
+static unsigned s_busy_retries;
+/* After a save or start command the radar may not answer for a while (a real
+ * module stayed silent for 200-400 ms). Ask again for up to 3 s before
+ * starting over. */
+#define BUSY_RETRIES 14
 
 presence_diagnostic_t c4001_diagnostic(void)
 {
@@ -102,6 +103,22 @@ static esp_err_t command(uint8_t reg, uint8_t value)
     esp_err_t err = i2c_master_transmit(s_device, bytes, sizeof(bytes), 20);
     if (err != ESP_OK) s_error = err;
     return err;
+}
+
+/* True while it is still worth waiting for a radar that is busy with a command. */
+static bool still_busy(int64_t now)
+{
+    if (s_busy_retries >= BUSY_RETRIES) return false;
+    ++s_busy_retries;
+    s_due_us = now + 200000;
+    return true;
+}
+
+static void log_config(const char *label, const uint8_t data[11])
+{
+    ESP_LOGW(TAG, "Radar config %s: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X", label,
+             data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7], data[8],
+             data[9], data[10]);
 }
 
 static void desired_config(const panel_settings_t *cfg, uint8_t data[11])
@@ -183,38 +200,9 @@ void c4001_poll(void)
             s_due_us = now + 1500000;
             return;
         }
-        if (command(REG_CONTROL, CMD_STOP) != ESP_OK) {
-            reason = "Radar stop command failed";
-            goto failed;
-        }
-        store_diagnostic("Radar detected; configuring", false, true, false, true, status);
-        s_stage = STOPPED;
-        s_due_us = now + 200000;
-        return;
-    case STOPPED:
-        if (read_register(REG_STATUS, &status, 1) != ESP_OK) {
-            if (s_stop_retries++ < STOP_STATUS_RETRIES) {
-                if (s_stop_retries == 1) {
-                    ESP_LOGW(TAG, "Radar 0x%02X: no answer after stop (I2C %s); waiting",
-                             (unsigned)cfg->presence_address, esp_err_to_name(s_error));
-                }
-                s_due_us = now + 200000;
-                return;
-            }
-            reason = "Cannot read radar status after stop";
-            responding = false;
-            goto failed;
-        }
-        status_valid = true;
-        if (s_stop_retries) {
-            ESP_LOGI(TAG, "Radar 0x%02X: answered %u ms after stop",
-                     (unsigned)cfg->presence_address, 200 + s_stop_retries * 200);
-        }
-        s_stop_retries = 0;
-        if ((status & 0x83) != 0x80) {
-            reason = "Radar did not stop in presence mode";
-            goto failed;
-        }
+        /* Like DFRobot's I2C driver, configure the radar while it runs. It is
+         * not stopped first: real modules keep reporting "running" after a
+         * stop command, and do not answer at all for a while after one. */
         if (read_register(REG_CONFIG, actual, sizeof(actual)) != ESP_OK) {
             reason = "Cannot read radar configuration";
             goto failed;
@@ -230,36 +218,56 @@ void c4001_poll(void)
                 reason = "Cannot save radar configuration";
                 goto failed;
             }
+            store_diagnostic("Radar detected; configuring", false, true, false, true, status);
+            s_stage = VERIFY_CONFIG;
+            s_busy_retries = 0;
+            s_due_us = now + 500000;
+            return;
         }
-        s_stage = VERIFY_CONFIG;
-        s_due_us = now + 500000;
-        return;
+        /* fall through - already configured */
     case VERIFY_CONFIG:
-        if (read_register(REG_CONFIG, actual, sizeof(actual)) != ESP_OK) {
-            reason = "Cannot verify radar configuration";
-            goto failed;
+        if (s_stage == VERIFY_CONFIG) {
+            /* The radar may not answer while it stores its settings. */
+            if (read_register(REG_CONFIG, actual, sizeof(actual)) != ESP_OK ||
+                read_register(REG_STATUS, &status, 1) != ESP_OK) {
+                if (still_busy(now)) return;
+                reason = "Cannot verify radar configuration";
+                goto failed;
+            }
+            status_valid = true;
+            if (memcmp(actual, desired, sizeof(actual)) != 0) {
+                log_config("wanted", desired);
+                log_config("radar has", actual);
+                reason = "Radar configuration readback differs";
+                goto failed;
+            }
         }
-        if (memcmp(actual, desired, sizeof(actual)) != 0) {
-            reason = "Radar configuration readback differs";
-            goto failed;
+        s_busy_retries = 0;
+        if ((status & 0x83) == 0x81) {
+            s_stage = RUNNING;
+            s_due_us = now; /* read the first result on the next loop */
+            return;
         }
         if (command(REG_CONTROL, CMD_START) != ESP_OK) {
             reason = "Radar start command failed";
             goto failed;
         }
-        store_diagnostic("Radar configured; starting", false, true, false, false, 0);
+        store_diagnostic("Radar configured; starting", false, true, false, true, status);
         s_stage = STARTED;
         s_due_us = now + 200000;
         return;
     case STARTED:
     case RUNNING:
         if (read_register(REG_STATUS, &status, 1) != ESP_OK) {
+            if (s_stage == STARTED && still_busy(now)) return;
             reason = "Cannot read radar running status";
             responding = false;
             goto failed;
         }
         status_valid = true;
         if ((status & 0x83) != 0x81) {
+            /* Starting can take longer than the first answer. */
+            if (s_stage == STARTED && still_busy(now)) return;
             reason = "Radar not running in presence mode";
             goto failed;
         }
@@ -270,6 +278,7 @@ void c4001_poll(void)
         store_diagnostic("Radar connected", false, true, false, true, status);
         store_reading(true, (result & 1) != 0, now);
         s_stage = RUNNING;
+        s_busy_retries = 0;
         return;
     }
 failed:
@@ -277,6 +286,6 @@ failed:
     store_diagnostic(reason, true, responding, alternate, status_valid, status);
     store_reading(false, false, now);
     s_stage = CHECK_MODE;
-    s_stop_retries = 0;
+    s_busy_retries = 0;
     s_due_us = now + 5000000;
 }

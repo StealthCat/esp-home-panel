@@ -2,13 +2,19 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "sdkconfig.h"
 
 /*
  * Recent console output, kept in RAM so it can be read from the web page
  * without a serial cable. The buffer is not cleared by a restart (only by a
  * power cycle), so the lines leading up to a crash or watchdog reset remain.
+ * It lives in external RAM: internal RAM is scarce on this board.
  */
-#define LOG_RING_SIZE 12288
+#ifdef CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY
+#define LOG_RING_SIZE 65536
+#else
+#define LOG_RING_SIZE 8192 /* internal RAM fallback */
+#endif
 
 typedef struct {
     uint32_t magic;

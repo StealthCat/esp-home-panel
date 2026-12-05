@@ -25,7 +25,9 @@ typedef int portMUX_TYPE;
 #define portEXIT_CRITICAL(x) ((void)(x))
 static int64_t now, ready_at;
 static bool failed, no_bus, corrupt_config;
-static int deaf_reads; /* reads that get no answer, as from a radar still busy stopping */
+static int deaf_reads; /* reads that get no answer */
+static int starts;
+static int64_t start_busy_us=200000;
 static const char *esp_err_to_name(int e) {return e==0?"ESP_OK":"ESP_ERR_TIMEOUT";}
 static int adds, saves, toggles, writes, expected_address=42;
 static uint8_t registers[256];
@@ -51,9 +53,9 @@ static int i2c_master_transmit(void *d,const uint8_t *v,size_t n,int timeout) {
  assert(d && timeout==20 && now>=ready_at);writes++;
  if(failed)return -1;
  if(n==2 && v[0]==1){
-   if(v[1]==0x33)registers[0]&=~1;
-   else {assert(v[1]==0x55);registers[0]|=1;}
-   ready_at=now+200000;
+   /* Never stopped: a real module keeps reporting "running" after a stop. */
+   assert(v[1]==0x55);starts++;registers[0]|=1;
+   ready_at=now+start_busy_us;
  } else if(n==2 && v[0]==2){
    if(v[1]==0x3b){toggles++;registers[0]^=2;ready_at=now+1500000;}
    else {assert(v[1]==0x5c);saves++;ready_at=now+500000;}
@@ -61,8 +63,8 @@ static int i2c_master_transmit(void *d,const uint8_t *v,size_t n,int timeout) {
  return 0;
 }
 static int i2c_master_transmit_receive(void *d,const uint8_t *v,size_t n,uint8_t *r,size_t m,int timeout) {
- assert(d && n==1 && timeout==20 && now>=ready_at);
- if(failed)return -1;
+ assert(d && n==1 && timeout==20);
+ if(failed||now<ready_at)return -1; /* a busy radar does not acknowledge */
  if(deaf_reads>0){deaf_reads--;return -1;}
  memcpy(r,registers+*v,m);return 0;
 }
@@ -98,16 +100,25 @@ int main(void){
  for(int i=0;i<40;i++)tick(200000);
  assert(!c4001_reading().available); /* rejected readback must not report vacancy */
  corrupt_config=false;until_ready();
- /* A radar that is slow to answer after "stop" is waited for, not restarted. */
+ /* Already configured and running (the usual boot): nothing is written at all. */
  s_stage=CHECK_MODE;s_due_us=0;store_reading(false,false,now);
- tick(1000000);assert(s_stage==STOPPED);before=writes;warnings_before=log_warnings;
- deaf_reads=10;until_ready();assert(deaf_reads==0 && writes==before+1 && log_warnings==warnings_before+1);
- /* One that never answers is reported with the bus error, then retried from the start. */
+ before=writes;until_ready();assert(writes==before);
+ /* Configured but not running: started, and waited for while it is silent or not yet running. */
  s_stage=CHECK_MODE;s_due_us=0;store_reading(false,false,now);
- tick(1000000);assert(s_stage==STOPPED);deaf_reads=1000;
- for(int i=0;i<20 && s_stage==STOPPED;i++)tick(200000);
- assert(s_stage==CHECK_MODE && strstr(c4001_diagnostic().reason,"after stop"));
- assert(strstr(last_log,"Cannot read radar status after stop (I2C ESP_ERR_TIMEOUT)"));
+ registers[0]=0x80;start_busy_us=900000;before=writes;int started=starts;warnings_before=log_warnings;
+ until_ready();assert(writes==before+1 && starts==started+1 && log_warnings==warnings_before);
+ start_busy_us=200000;
+ /* Changed settings: written and saved while running, never stopped; silence after save is waited out. */
+ s_stage=CHECK_MODE;s_due_us=0;store_reading(false,false,now);
+ cfg.presence_max_m=4;before=saves;started=starts;warnings_before=log_warnings;
+ tick(1000000);assert(s_stage==VERIFY_CONFIG);deaf_reads=6;until_ready();
+ assert(saves==before+1 && starts==started && registers[0x27]==0x90 && registers[0x28]==1 && log_warnings==warnings_before);
+ /* A radar that never answers after the save is reported with the bus error, then retried. */
+ s_stage=CHECK_MODE;s_due_us=0;store_reading(false,false,now);
+ cfg.presence_max_m=6;tick(1000000);assert(s_stage==VERIFY_CONFIG);deaf_reads=1000;
+ for(int i=0;i<40 && s_stage==VERIFY_CONFIG;i++)tick(200000);
+ assert(s_stage==CHECK_MODE && strstr(c4001_diagnostic().reason,"Cannot verify"));
+ assert(strstr(last_log,"Cannot verify radar configuration (I2C ESP_ERR_TIMEOUT)"));
  deaf_reads=0;until_ready();
  cfg.presence_enabled=0;before=writes;tick(1000000);assert(writes==before);
  /* Other selectable address works on a fresh boot. */

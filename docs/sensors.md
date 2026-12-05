@@ -128,7 +128,7 @@ In **Settings → Presence sensor**, select **Gravity C4001**, then save and reb
 
 The firmware sets the minimum range to 0.3 m and the trigger range equal to the maximum. These are configuration bounds, not a guarantee of detection at every distance. The manufacturer specifies presence detection up to 8 m; the advertised 12 m is the motion/ranging limit. Adjust sensitivity and range in the installed room, checking fans, curtains, pets, and activity beyond the intended area.
 
-The radar implements the vacancy delay: occupancy remains asserted after detection until its configured timeout expires. Firmware polls approximately every 0.5 seconds and publishes every second, independently of the lux interval. Mode changes and save/start/stop delays are scheduled across application-loop iterations. I2C transfers have bounded timeouts. Configuration is read back before publishing valid readings and saved to the radar only when its current parameters differ.
+The radar implements the vacancy delay: occupancy remains asserted after detection until its configured timeout expires. Firmware polls approximately every 0.5 seconds and publishes every second, independently of the lux interval. Mode changes and save/start/stop delays are scheduled across application-loop iterations. I2C transfers have bounded timeouts. Configuration is read back before publishing valid readings and saved to the radar only when its current parameters differ. As in DFRobot's I2C driver, settings are written while the radar runs; it is not stopped first (from firmware 1.6.0: real modules keep reporting "running" after a stop command, which earlier firmware treated as a failure).
 
 ### Home Assistant
 
@@ -161,12 +161,11 @@ availability topic; that message alone does not say why.
   address between 0x2A and 0x2B, save, and reboot.
 - **Radar is responding but not initialized**: wait briefly for sensor
   startup, then power-cycle the panel and radar if persistent.
-- **Cannot read radar status after stop**: the radar acknowledged the
-  stop command and then did not answer. The firmware now keeps asking for
-  three seconds before starting over. If it persists, open the device log
+- **Cannot verify radar configuration**: the radar accepted new settings
+  and then did not answer for three seconds. Open the device log
   (**System → Diagnostics**): `I2C ESP_ERR_TIMEOUT` means the bus is being
-  held (wiring, cable length, pull-ups); `ESP_ERR_INVALID_STATE` or
-  `ESP_ERR_INVALID_RESPONSE` means the radar did not acknowledge.
+  held (wiring, cable length, pull-ups); `ESP_ERR_INVALID_STATE` means the
+  radar did not acknowledge.
 - **Configuration readback differs / cannot start**: the radar is detected
   but cannot complete the presence-mode setup; check the selected I2C
   mode, cable reliability, and available power. Note the raw status value.

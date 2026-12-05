@@ -72,7 +72,7 @@ int main(void){
 with tempfile.TemporaryDirectory() as directory:
     d = Path(directory)
     (d / 'stub.h').write_text(STUB)
-    for header in ['esp_log.h', 'freertos/FreeRTOS.h', 'freertos/task.h', 'lwip/sockets.h', 'esp_err.h']:
+    for header in ['esp_log.h', 'freertos/FreeRTOS.h', 'freertos/task.h', 'lwip/sockets.h', 'esp_err.h', 'sdkconfig.h']:
         path = d / header
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('#include "stub.h"\n#include <sys/socket.h>\n#include <sys/time.h>\n'

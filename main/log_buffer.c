@@ -74,8 +74,9 @@ size_t log_ring_read_from(const log_ring_t *ring, uint64_t total, uint64_t *curs
 #include "freertos/FreeRTOS.h"
 
 /* Not initialised at start-up, so the contents survive software, panic and
- * watchdog resets. */
-static __NOINIT_ATTR log_ring_t s_ring;
+ * watchdog resets. External RAM where the build allows it (the memory test at
+ * boot leaves this segment alone); otherwise this falls back to internal RAM. */
+static EXT_RAM_NOINIT_ATTR log_ring_t s_ring;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static vprintf_like_t s_console;
 static uint64_t s_total; /* bytes ever stored, counting the history found at boot */
