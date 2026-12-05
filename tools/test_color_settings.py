@@ -234,6 +234,36 @@ int main(void) {
     authorized=true;status=200;
     assert(reboot_handler(&reboot_request)==ESP_OK && status==200 && reboots==saved_reboots+1);
     assert(commits==saved_commits && !memcmp(settings_get(),&before_reboot,sizeof(before_reboot)));
+    /* Overlong text must be rejected, never silently truncated and saved. */
+    {
+        char body[400];int before=commits;
+        snprintf(body,sizeof(body),"wifi_password=%065d",0);post(body);assert(status==400 && commits==before);
+        snprintf(body,sizeof(body),"wifi_ssid=%033d",0);post(body);assert(status==400 && commits==before);
+        snprintf(body,sizeof(body),"mqtt_uri=mqtt://%0185d",0);post(body);assert(status==400 && commits==before);
+        snprintf(body,sizeof(body),"wifi_password=%064d",0);post(body);assert(status==200 && strlen(settings_get()->wifi_password)==64);
+        post("wifi_password=");assert(status==200 && strlen(settings_get()->wifi_password)==64); /* blank keeps */
+        post("clear_wifi_password=1");assert(status==200 && !settings_get()->wifi_password[0]);
+    }
+    /* esp-mqtt cannot start without a scheme; refuse such URIs up front. */
+    {
+        const char *bad_uri[]={"192.168.1.2","mqtt://","mqtt:///x","http://broker","mqtt://bro ker","mqtt://:1883"};
+        for(unsigned i=0;i<sizeof(bad_uri)/sizeof(bad_uri[0]);i++){
+            char body[128];int before=commits;snprintf(body,sizeof(body),"mqtt_uri=%s",bad_uri[i]);
+            post(body);assert(status==400 && commits==before);
+        }
+        const char *good_uri[]={"","mqtt://192.168.1.2","mqtts://broker.lan:8883","ws://broker/mqtt","wss://broker"};
+        for(unsigned i=0;i<sizeof(good_uri)/sizeof(good_uri[0]);i++){
+            char body[128];snprintf(body,sizeof(body),"mqtt_uri=%s",good_uri[i]);
+            post(body);assert(status==200 && !strcmp(settings_get()->mqtt_uri,good_uri[i]));
+        }
+    }
+    /* A save publishes a new copy; a pointer held by another task stays intact. */
+    {
+        const panel_settings_t *held=settings_get();char zone[96];strlcpy(zone,held->timezone,sizeof(zone));
+        post("timezone=CET-1CEST");assert(status==200 && !strcmp(settings_get()->timezone,"CET-1CEST"));
+        assert(held!=settings_get() && !strcmp(held->timezone,zone) && strcmp(zone,"CET-1CEST"));
+    }
+    puts("Overlong field, MQTT URI and settings publication checks passed");
     puts("Reboot authorization, CSRF and settings preservation checks passed");
     puts("Display/weather defaults, persistence, legacy forms, validation and reset passed");
     puts("C4001 settings persistence, legacy forms, invalid NVS and validation checks passed");

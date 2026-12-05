@@ -165,16 +165,23 @@ static esp_err_t build_topics(const panel_settings_t *settings)
     const char *panel_id = settings->panel_id;
     const char *discovery = settings->mqtt_discovery_prefix;
 
-    size_t root_len = strlen(base) + 1 + strlen(panel_id) + 1;
-    s_topic_root = alloc_string(root_len);
+    /* Settings only change across a reboot, so topics are built once.
+     * Entries that already exist are kept when a failed start is retried. */
     if (!s_topic_root) {
-        return ESP_ERR_NO_MEM;
+        size_t root_len = strlen(base) + 1 + strlen(panel_id) + 1;
+        s_topic_root = alloc_string(root_len);
+        if (!s_topic_root) {
+            return ESP_ERR_NO_MEM;
+        }
+        snprintf(s_topic_root, root_len, "%s/%s", base, panel_id);
     }
 
-    snprintf(s_topic_root, root_len, "%s/%s", base, panel_id);
-
 #define MAKE_TOPIC(dst, suffix) do { \
-        dst = make_topic(s_topic_root, suffix); \
+        if (!dst) dst = make_topic(s_topic_root, suffix); \
+        if (!dst) return ESP_ERR_NO_MEM; \
+    } while (0)
+#define MAKE_DISCOVERY(dst, component, suffix) do { \
+        if (!dst) dst = make_discovery_topic(discovery, component, panel_id, suffix); \
         if (!dst) return ESP_ERR_NO_MEM; \
     } while (0)
 
@@ -198,38 +205,19 @@ static esp_err_t build_topics(const panel_settings_t *settings)
 
 #undef MAKE_TOPIC
 
-    s_topic_ha_status = make_topic(discovery, "/status");
+    if (!s_topic_ha_status) s_topic_ha_status = make_topic(discovery, "/status");
     if (!s_topic_ha_status) return ESP_ERR_NO_MEM;
 
-    s_discovery_presence_config =
-        make_discovery_topic(discovery, "binary_sensor", panel_id, "occupancy");
-    if (!s_discovery_presence_config) return ESP_ERR_NO_MEM;
+    MAKE_DISCOVERY(s_discovery_presence_config, "binary_sensor", "occupancy");
+    MAKE_DISCOVERY(s_discovery_lux_config, "sensor", "illuminance");
+    MAKE_DISCOVERY(s_discovery_connection_config, "binary_sensor", "connection");
+    MAKE_DISCOVERY(s_discovery_refresh_config, "button", "refresh");
+    MAKE_DISCOVERY(s_discovery_tapo_event_config, "event", "tapo");
+    MAKE_DISCOVERY(s_discovery_overhead_event_config, "event", "overhead");
+    MAKE_DISCOVERY(s_discovery_fan_event_config, "event", "fan");
+    MAKE_DISCOVERY(s_discovery_echo_event_config, "event", "echo");
 
-    s_discovery_lux_config =
-        make_discovery_topic(discovery, "sensor", panel_id, "illuminance");
-    if (!s_discovery_lux_config) return ESP_ERR_NO_MEM;
-
-    s_discovery_connection_config =
-        make_discovery_topic(discovery, "binary_sensor", panel_id, "connection");
-    s_discovery_refresh_config =
-        make_discovery_topic(discovery, "button", panel_id, "refresh");
-    s_discovery_tapo_event_config =
-        make_discovery_topic(discovery, "event", panel_id, "tapo");
-    s_discovery_overhead_event_config =
-        make_discovery_topic(discovery, "event", panel_id, "overhead");
-    s_discovery_fan_event_config =
-        make_discovery_topic(discovery, "event", panel_id, "fan");
-    s_discovery_echo_event_config =
-        make_discovery_topic(discovery, "event", panel_id, "echo");
-
-    if (!s_discovery_connection_config ||
-        !s_discovery_refresh_config ||
-        !s_discovery_tapo_event_config ||
-        !s_discovery_overhead_event_config ||
-        !s_discovery_fan_event_config ||
-        !s_discovery_echo_event_config) {
-        return ESP_ERR_NO_MEM;
-    }
+#undef MAKE_DISCOVERY
 
     return ESP_OK;
 }
@@ -663,6 +651,109 @@ static void log_rx_event(esp_mqtt_event_handle_t event)
              data_len, data);
 }
 
+static void publish_targeted_json(const char *topic, const char *entity_id, const char *json);
+
+/*
+ * Auto (lux hold) state lives only in RAM, so the panel always boots with
+ * Auto off. A Home Assistant hold started before a reboot would keep running
+ * while the panel shows it as off; cancel it once, on the first connection.
+ */
+static bool s_light_auto_reset_sent;
+
+static void cancel_stale_light_auto(void)
+{
+    if (s_light_auto_reset_sent) return;
+    const panel_settings_t *cfg = settings_get();
+    if (!cfg) return;
+    static const char *payload = "{\"event_type\":\"auto\",\"auto\":false,\"target_lux\":0}";
+    if (cfg->ha_tapo_entity[0]) publish_targeted_json(s_topic_cmd_tapo, cfg->ha_tapo_entity, payload);
+    if (cfg->ha_overhead_entity[0]) publish_targeted_json(s_topic_cmd_overhead, cfg->ha_overhead_entity, payload);
+    s_light_auto_reset_sent = true;
+}
+
+/* Route one complete message (never a fragment). */
+static void dispatch_data(esp_mqtt_event_handle_t event)
+{
+    if (topic_equals(event, s_topic_ha_status)) {
+        if (payload_equals(event, "online")) {
+            ESP_LOGI(TAG, "Home Assistant MQTT birth received; republishing discovery");
+            publish_home_assistant_discovery();
+            publish_state_request();
+        }
+    } else if (topic_equals(event, s_topic_refresh_command)) {
+        ESP_LOGI(TAG, "Home Assistant refresh button requested state");
+        publish_state_request();
+    } else {
+        handle_state_message(event);
+    }
+}
+
+/*
+ * esp-mqtt delivers a payload larger than its receive buffer as several DATA
+ * events; only the first carries the topic. Reassemble before parsing.
+ */
+#define MQTT_RX_MAX (16 * 1024)
+static char *s_rx_data;
+static size_t s_rx_used, s_rx_total;
+static char s_rx_topic[192];
+static int s_rx_topic_len;
+
+static void reset_reassembly(void)
+{
+    free(s_rx_data);
+    s_rx_data = NULL;
+    s_rx_used = s_rx_total = 0;
+    s_rx_topic_len = 0;
+}
+
+static void handle_data_event(esp_mqtt_event_handle_t event)
+{
+    if (!event || event->data_len < 0) return;
+    if (event->current_data_offset == 0 && event->total_data_len <= event->data_len) {
+        reset_reassembly();
+        dispatch_data(event);
+        return;
+    }
+
+    if (event->current_data_offset == 0) {
+        reset_reassembly();
+        if (!event->topic || event->topic_len <= 0 ||
+            event->topic_len >= (int)sizeof(s_rx_topic) ||
+            event->total_data_len <= 0 || event->total_data_len > MQTT_RX_MAX) {
+            ESP_LOGW(TAG, "Dropping fragmented MQTT message (%d bytes)", event->total_data_len);
+            return;
+        }
+        s_rx_data = alloc_string((size_t)event->total_data_len + 1);
+        if (!s_rx_data) {
+            ESP_LOGW(TAG, "No memory to reassemble %d byte MQTT message", event->total_data_len);
+            return;
+        }
+        memcpy(s_rx_topic, event->topic, (size_t)event->topic_len);
+        s_rx_topic_len = event->topic_len;
+        s_rx_total = (size_t)event->total_data_len;
+    }
+
+    if (!s_rx_data || (size_t)event->current_data_offset != s_rx_used ||
+        (size_t)event->data_len > s_rx_total - s_rx_used) {
+        if (s_rx_data) ESP_LOGW(TAG, "Out-of-order MQTT fragment; message dropped");
+        reset_reassembly();
+        return;
+    }
+    memcpy(s_rx_data + s_rx_used, event->data, (size_t)event->data_len);
+    s_rx_used += (size_t)event->data_len;
+    if (s_rx_used < s_rx_total) return;
+
+    esp_mqtt_event_t whole = *event;
+    whole.topic = s_rx_topic;
+    whole.topic_len = s_rx_topic_len;
+    whole.data = s_rx_data;
+    whole.data_len = (int)s_rx_used;
+    whole.current_data_offset = 0;
+    whole.total_data_len = (int)s_rx_used;
+    dispatch_data(&whole);
+    reset_reassembly();
+}
+
 static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data)
 {
     (void)handler_args;
@@ -690,6 +781,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 
         mqtt_publish_logged(s_topic_availability, "online", 1, 1);
         publish_home_assistant_discovery();
+        cancel_stale_light_auto();
         publish_state_request();
         break;
 
@@ -713,19 +805,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 
     case MQTT_EVENT_DATA:
         log_rx_event(event);
-
-        if (topic_equals(event, s_topic_ha_status)) {
-            if (payload_equals(event, "online")) {
-                ESP_LOGI(TAG, "Home Assistant MQTT birth received; republishing discovery");
-                publish_home_assistant_discovery();
-                publish_state_request();
-            }
-        } else if (topic_equals(event, s_topic_refresh_command)) {
-            ESP_LOGI(TAG, "Home Assistant refresh button requested state");
-            publish_state_request();
-        } else {
-            handle_state_message(event);
-        }
+        handle_data_event(event);
         break;
 
     case MQTT_EVENT_ERROR:
@@ -790,8 +870,29 @@ static void publish_targeted_json(const char *topic,
     free(payload);
 }
 
+static bool mqtt_uri_supported(const char *uri)
+{
+    static const char *schemes[] = {"mqtt://", "mqtts://", "ws://", "wss://"};
+    for (size_t i = 0; i < sizeof(schemes) / sizeof(schemes[0]); ++i) {
+        size_t len = strlen(schemes[i]);
+        if (strncmp(uri, schemes[i], len) == 0 && uri[len] != '\0') return true;
+    }
+    return false;
+}
+
+static void destroy_client(void)
+{
+    if (!s_client) return;
+    esp_mqtt_client_destroy(s_client);
+    s_client = NULL;
+}
+
 esp_err_t mqtt_bridge_start(void)
 {
+    if (s_client) {
+        return ESP_OK;
+    }
+
     const panel_settings_t *settings = settings_get();
     if (!settings) {
         return ESP_ERR_INVALID_STATE;
@@ -800,6 +901,11 @@ esp_err_t mqtt_bridge_start(void)
     if (settings->mqtt_uri[0] == '\0') {
         ESP_LOGW(TAG, "MQTT URI is empty; MQTT disabled");
         return ESP_ERR_INVALID_STATE;
+    }
+
+    if (!mqtt_uri_supported(settings->mqtt_uri)) {
+        ESP_LOGE(TAG, "MQTT URI must start with mqtt://, mqtts://, ws:// or wss://; MQTT disabled");
+        return ESP_ERR_INVALID_ARG;
     }
 
     if (settings->mqtt_base_topic[0] == '\0') {
@@ -857,13 +963,19 @@ esp_err_t mqtt_bridge_start(void)
         return ESP_ERR_NO_MEM;
     }
 
-    ESP_RETURN_ON_ERROR(
-        esp_mqtt_client_register_event(
-            s_client, ESP_EVENT_ANY_ID, mqtt_event_handler, NULL),
-        TAG, "MQTT event registration failed");
+    err = esp_mqtt_client_register_event(
+        s_client, ESP_EVENT_ANY_ID, mqtt_event_handler, NULL);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "MQTT event registration failed: %s", esp_err_to_name(err));
+        destroy_client();
+        return err;
+    }
 
     err = esp_mqtt_client_start(s_client);
     ESP_LOGI(TAG, "esp_mqtt_client_start -> %s", esp_err_to_name(err));
+    if (err != ESP_OK) {
+        destroy_client();
+    }
     return err;
 }
 

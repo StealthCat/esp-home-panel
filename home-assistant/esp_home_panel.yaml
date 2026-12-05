@@ -6,9 +6,9 @@
 #
 # All panels share an MQTT base prefix and use one unique panel ID segment:
 #   <base>/<panel-id>/...
-# If the base prefix is not "home/7c-panel", replace that prefix in the two
-# wildcard MQTT trigger topics below. One copy of this package serves all
-# panels below that prefix.
+# If the base prefix is not "home/7c-panel", change panel_base_topic under the
+# automation's trigger_variables below to match the panel's "MQTT base topic"
+# setting. One copy of this package serves all panels below that prefix.
 #
 # The panel includes the configured Home Assistant entity_id in every command.
 # This bridge performs the Home Assistant action and publishes normalized state
@@ -39,11 +39,13 @@ script:
               value_template: "{{ true }}"
           sequence:
             - wait_for_trigger:
+                # Only this panel's topics: lux from another panel must not
+                # keep this hold alive or steer this light.
                 - trigger: mqtt
-                  topic: "home/7c-panel/+/sensor/illuminance/state"
+                  topic: "{{ base_topic }}/sensor/illuminance/state"
                   id: lux
                 - trigger: mqtt
-                  topic: "home/7c-panel/+/cmd/+"
+                  topic: "{{ base_topic }}/cmd/{{ control }}"
                   id: command
               timeout: "00:01:30"
               continue_on_timeout: false
@@ -179,12 +181,15 @@ automation:
     description: Route ESP Home Panel MQTT commands to configured Home Assistant entities.
     mode: parallel
     max: 64
+    # Must match the panel's "MQTT base topic" setting (default home/7c-panel).
+    trigger_variables:
+      panel_base_topic: home/7c-panel
     triggers:
       - trigger: mqtt
-        topic: "home/7c-panel/+/cmd/+"
+        topic: "{{ panel_base_topic }}/+/cmd/+"
         id: command
       - trigger: mqtt
-        topic: "home/7c-panel/+/request_state"
+        topic: "{{ panel_base_topic }}/+/request_state"
         id: request_state
 
     variables:

@@ -46,6 +46,7 @@ void mqtt_bridge_echo_volume(uint8_t p) {(void)p;echo_commands++;}
 void mqtt_bridge_echo_mute(bool m,uint8_t p) {(void)m;(void)p;echo_commands++;}
 void mqtt_bridge_echo_play_pause(bool p) {last_playing=p;echo_commands++;}
 void mqtt_bridge_echo_track(bool next) {last_next=next;echo_commands++;}
+bool mqtt_bridge_light_auto(bool strip,bool enabled,float lux) {(void)strip;(void)enabled;(void)lux;return false;}
 
 static void flush(lv_display_t *d,const lv_area_t *area,uint8_t *pixels) {
     (void)area;(void)pixels;flush_count++;lv_display_flush_ready(d);
@@ -181,7 +182,8 @@ int main(int argc,char **argv) {
     lv_obj_t *light_card=lv_obj_get_parent(s_overhead_slider);
     for(unsigned i=0;i<lv_obj_get_child_count(light_card);i++){
         lv_obj_t *button=lv_obj_get_child(light_card,i);
-        if(!lv_obj_check_type(button,&lv_button_class))continue;
+        /* Brightness presets only; Auto (lux hold) has its own behavior. */
+        if(!lv_obj_check_type(button,&lv_button_class)||button==s_overhead_auto)continue;
         set_switch(s_overhead_switch,false);light_event_count=0;
         lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
         assert(light_event_count==1 && light_events[0]=='b');

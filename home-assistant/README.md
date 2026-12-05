@@ -110,6 +110,9 @@ they use the same firmware image.
   Mosquitto broker as the panels.
 - An MQTT login for the panels if your broker requires authentication.
 - A common MQTT base topic. The firmware default is `home/7c-panel`.
+  If you change it on the panels, set `panel_base_topic` under the bridge
+  automation's `trigger_variables` in `esp_home_panel.yaml` to the same value;
+  otherwise Home Assistant never sees panel commands.
 
 ## 2. Install the bridge
 

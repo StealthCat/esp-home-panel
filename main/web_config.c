@@ -118,6 +118,19 @@ static bool form_get(const char *body, const char *key, char *out, size_t out_si
     return false;
 }
 
+/* Decode a field into dst without silently truncating it.
+ * Returns 0 when the field is missing, 1 when copied, -1 when too long. */
+static int form_get_bounded(const char *body, const char *key, char *dst, size_t dst_size)
+{
+    char value[260];
+    if (dst_size == 0 || dst_size >= sizeof(value)) return -1;
+    /* One extra byte detects overlong input. */
+    if (!form_get(body, key, value, dst_size + 1)) return 0;
+    if (strlen(value) >= dst_size) return -1;
+    memcpy(dst, value, strlen(value) + 1);
+    return 1;
+}
+
 static bool form_has(const char *body, const char *key)
 {
     char tmp[8];
@@ -182,6 +195,26 @@ static bool valid_mqtt_prefix(const char *value)
         }
     }
 
+    return true;
+}
+
+/* esp-mqtt rejects a URI without a scheme; catch that before rebooting. */
+static bool valid_mqtt_uri(const char *value)
+{
+    if (!value || value[0] == '\0') return true; /* MQTT disabled */
+    static const char *schemes[] = {"mqtt://", "mqtts://", "ws://", "wss://"};
+    const char *host = NULL;
+    for (size_t i = 0; i < sizeof(schemes) / sizeof(schemes[0]); ++i) {
+        size_t len = strlen(schemes[i]);
+        if (strncmp(value, schemes[i], len) == 0) {
+            host = value + len;
+            break;
+        }
+    }
+    if (!host || !host[0] || host[0] == '/' || host[0] == ':') return false;
+    for (const unsigned char *p = (const unsigned char *)value; *p; ++p) {
+        if (*p <= 0x20 || *p == 0x7F) return false;
+    }
     return true;
 }
 
@@ -534,7 +567,9 @@ static esp_err_t root_handler(httpd_req_t *req)
 
     ESP_ERROR_CHECK_WITHOUT_ABORT(send_chunk(req,
         "<div class='hint'>Home Assistant's default MQTT discovery prefix is <b>homeassistant</b>. "
-        "This is separate from the panel runtime base topic <b>home/7c-panel</b>.</div>"));
+        "This is separate from the panel runtime base topic <b>home/7c-panel</b>. "
+        "If you change the base topic, set <b>panel_base_topic</b> in the Home Assistant package to the same value, "
+        "otherwise Home Assistant will not receive panel commands.</div>"));
 
     snprintf(buf, sizeof(buf),
              "<div class='row'><div><label>Username</label><input name='mqtt_username' maxlength='63' value=\"%s\" autocomplete='off'></div>"
@@ -673,34 +708,48 @@ static esp_err_t save_handler(httpd_req_t *req)
         strlcpy(updated.hostname, hostname, sizeof(updated.hostname));
     }
 
-    if (form_get(body, "wifi_ssid", updated.wifi_ssid, sizeof(updated.wifi_ssid))) {
-        /* copied */
+    struct text_field {
+        const char *name;
+        const char *label;
+        char *value;
+        size_t size;
+        bool keep_when_blank; /* secrets: blank keeps the saved value */
+    };
+    const struct text_field text_fields[] = {
+        {"wifi_ssid", "Wi-Fi SSID", updated.wifi_ssid, sizeof(updated.wifi_ssid), false},
+        {"wifi_password", "Wi-Fi password", updated.wifi_password, sizeof(updated.wifi_password), true},
+        {"mqtt_uri", "MQTT broker URI", updated.mqtt_uri, sizeof(updated.mqtt_uri), false},
+        {"mqtt_username", "MQTT username", updated.mqtt_username, sizeof(updated.mqtt_username), false},
+        {"mqtt_password", "MQTT password", updated.mqtt_password, sizeof(updated.mqtt_password), true},
+        {"mqtt_base_topic", "MQTT base topic", updated.mqtt_base_topic, sizeof(updated.mqtt_base_topic), false},
+        {"mqtt_discovery_prefix", "Discovery prefix", updated.mqtt_discovery_prefix,
+         sizeof(updated.mqtt_discovery_prefix), false},
+        {"panel_id", "Panel ID", updated.panel_id, sizeof(updated.panel_id), false},
+        {"display_title", "Display title", updated.display_title, sizeof(updated.display_title), false},
+        {"ha_tapo_entity", "Light Strips entity", updated.ha_tapo_entity, sizeof(updated.ha_tapo_entity), false},
+        {"ha_overhead_entity", "Main Lights entity", updated.ha_overhead_entity,
+         sizeof(updated.ha_overhead_entity), false},
+        {"ha_fan_entity", "Fan entity", updated.ha_fan_entity, sizeof(updated.ha_fan_entity), false},
+        {"ha_echo_entity", "Alexa entity", updated.ha_echo_entity, sizeof(updated.ha_echo_entity), false},
+        {"timezone", "Timezone", updated.timezone, sizeof(updated.timezone), false},
+    };
+    for (size_t i = 0; i < sizeof(text_fields) / sizeof(text_fields[0]); ++i) {
+        const struct text_field *field = &text_fields[i];
+        int found = form_get_bounded(body, field->name, tmp, field->size);
+        if (found < 0) {
+            free(body);
+            char message[96];
+            snprintf(message, sizeof(message), "%s is too long (maximum %u characters).",
+                     field->label, (unsigned)(field->size - 1));
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, message);
+            return ESP_OK;
+        }
+        if (found && (!field->keep_when_blank || tmp[0])) {
+            strlcpy(field->value, tmp, field->size);
+        }
     }
-
-    if (form_has(body, "clear_wifi_password")) {
-        updated.wifi_password[0] = '\0';
-    } else if (form_get(body, "wifi_password", tmp, sizeof(tmp)) && tmp[0]) {
-        strlcpy(updated.wifi_password, tmp, sizeof(updated.wifi_password));
-    }
-
-    form_get(body, "mqtt_uri", updated.mqtt_uri, sizeof(updated.mqtt_uri));
-    form_get(body, "mqtt_username", updated.mqtt_username, sizeof(updated.mqtt_username));
-    form_get(body, "mqtt_base_topic", updated.mqtt_base_topic, sizeof(updated.mqtt_base_topic));
-    form_get(body, "mqtt_discovery_prefix", updated.mqtt_discovery_prefix,
-             sizeof(updated.mqtt_discovery_prefix));
-    form_get(body, "panel_id", updated.panel_id, sizeof(updated.panel_id));
-    form_get(body, "display_title", updated.display_title, sizeof(updated.display_title));
-    form_get(body, "ha_tapo_entity", updated.ha_tapo_entity, sizeof(updated.ha_tapo_entity));
-    form_get(body, "ha_overhead_entity", updated.ha_overhead_entity, sizeof(updated.ha_overhead_entity));
-    form_get(body, "ha_fan_entity", updated.ha_fan_entity, sizeof(updated.ha_fan_entity));
-    form_get(body, "ha_echo_entity", updated.ha_echo_entity, sizeof(updated.ha_echo_entity));
-    form_get(body, "timezone", updated.timezone, sizeof(updated.timezone));
-
-    if (form_has(body, "clear_mqtt_password")) {
-        updated.mqtt_password[0] = '\0';
-    } else if (form_get(body, "mqtt_password", tmp, sizeof(tmp)) && tmp[0]) {
-        strlcpy(updated.mqtt_password, tmp, sizeof(updated.mqtt_password));
-    }
+    if (form_has(body, "clear_wifi_password")) updated.wifi_password[0] = '\0';
+    if (form_has(body, "clear_mqtt_password")) updated.mqtt_password[0] = '\0';
 
     const char *weather_keys[] = {"weather_station", "weather_api_key", "weather_app_key", "weather_forecast_key"};
     char *weather_targets[] = {updated.weather_station, updated.weather_api_key, updated.weather_app_key, updated.weather_forecast_key};
@@ -812,6 +861,13 @@ static esp_err_t save_handler(httpd_req_t *req)
             req,
             HTTPD_400_BAD_REQUEST,
             "Invalid Home Assistant MQTT discovery prefix.");
+        return ESP_OK;
+    }
+
+    if (!valid_mqtt_uri(updated.mqtt_uri)) {
+        free(body);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+            "Invalid MQTT broker URI. Use mqtt://host, mqtts://host, ws://host or wss://host, optionally with :port.");
         return ESP_OK;
     }
 
