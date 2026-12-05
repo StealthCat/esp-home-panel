@@ -113,10 +113,11 @@ static void add_remote_status(cJSON *json)
     cJSON_AddNumberToObject(json, "remote_size", (double)remote.size);
     cJSON_AddNumberToObject(json, "remote_age_s", remote.checked_us > 0 ?
         (double)((esp_timer_get_time() - remote.checked_us) / 1000000) : -1);
+    /* A GitHub check knows the version from the tag before any download. */
+    if (remote.version[0]) cJSON_AddStringToObject(json, "remote_version", remote.version);
     if (remote.has_image) {
         char build[65];
         sha256_hex(remote.build, build);
-        cJSON_AddStringToObject(json, "remote_version", remote.version);
         cJSON_AddStringToObject(json, "remote_project", remote.project);
         cJSON_AddStringToObject(json, "remote_build", build);
     }
@@ -135,10 +136,12 @@ static esp_err_t firmware_status(httpd_req_t *req)
     firmware_build_id(app, sha);
     cJSON *json = cJSON_CreateObject();
     if (!json) return fail_request(req, "503 Service Unavailable", "Not enough memory.");
-    char url[UPDATE_URL_CAP];
-    auto_update_read_url(url);
+    auto_update_source_t source;
+    auto_update_read_source(&source);
     cJSON_AddBoolToObject(json, "custom_ca", auto_update_has_ca());
-    cJSON_AddStringToObject(json, "update_url", url);
+    cJSON_AddStringToObject(json, "update_mode", auto_update_source_name(source.mode));
+    cJSON_AddStringToObject(json, "update_url", source.url);
+    cJSON_AddStringToObject(json, "update_repo", source.repo);
     add_remote_status(json);
     cJSON_AddStringToObject(json, "version", app->version);
     cJSON_AddStringToObject(json, "project", app->project_name);

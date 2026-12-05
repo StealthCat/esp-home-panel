@@ -94,11 +94,34 @@ be established by host mocks alone.
 
 ### Configure the update source
 
+Choose **Update source** under **Automatic updates**:
+
+| Source | What the panel checks |
+| --- | --- |
+| **GitHub releases** | The latest published release of a GitHub repository (default `StealthCat/esp-home-panel`, or a fork as `owner/name`). |
+| **Custom HTTPS server** | A direct HTTPS URL to `firmware.bin` on your own server, optionally with a private CA. |
+| **Off** | Nothing. The saved URL and repository are kept for later. |
+
+#### GitHub releases
+
+1. Install firmware 1.3.0 or later. An OTA-capable panel can receive it through the browser uploader.
+2. Select **GitHub releases**, keep or change the repository, and select **Save update source**.
+
+The panel reads `api.github.com/repos/<owner>/<name>/releases/latest`, which lists only published, non-prerelease releases. That is the release the [release workflow](releasing.md) creates for each new version on `main`. The tag must be `vMAJOR.MINOR.PATCH` and the release must have exactly one `firmware.bin` asset. The tag version is compared with the installed one first, so nothing is downloaded unless the release is newer. The download follows GitHub's redirect only over HTTPS to `github.com` or `*.githubusercontent.com`. The file is installed only if all of these hold:
+
+- its size matches the release asset;
+- its embedded version matches the tag;
+- its SHA-256 matches the digest GitHub publishes for the asset. This is checked before the new slot is selected for boot.
+
+GitHub's public certificate authorities are used; an uploaded CA applies only to a custom server. Anonymous API requests are limited per IP address (60 per hour). The two-hourly check uses very few, but repeated **Check now** clicks from several panels on one network can reach the limit; the panel then reports the rate limit and tries again at the next check.
+
+#### Custom HTTPS server
+
 1. Install firmware with automatic update support. An OTA-capable panel can receive this first build through the browser uploader.
 2. If your update host uses a private CA, use **HTTPS certificate authority → Upload CA certificate**. Choose the issuing CA's public certificate in PEM format (one certificate, up to 4 KiB). The panel accepts an optional BOM or OpenSSL metadata before the certificate. The server must supply any required intermediate certificates.
-3. Under **Automatic updates**, enter the direct HTTPS URL for the production application `firmware.bin` and select **Save update URL**. The panel checks after saving. **Check now** also triggers a check and installs a newer compatible image.
+3. Select **Custom HTTPS server**, enter the direct HTTPS URL for the production application `firmware.bin` and select **Save update source**. The panel checks after saving. **Check now** also triggers a check and installs a newer compatible image.
 
-The URL and CA survive reboot. Clear and save the URL to turn automatic updates off. **Use built-in authorities** restores the public CA bundle for firmware downloads. A configuration reset clears both settings.
+The source, URL, repository and CA survive reboot. Select **Off** and save to turn automatic updates off. **Use built-in authorities** restores the public CA bundle for firmware downloads. A configuration reset clears the update source, URL, repository and CA.
 
 ### Host the binary
 
@@ -106,7 +129,7 @@ Serve the complete application image with HTTP 200, its `Content-Length`, and a 
 
 ### Read the check result
 
-**Firmware on update server** shows the remote version, build ID, download size and age of the last check. The panel reads the header before writing flash.
+**Firmware on update server** shows the source, remote version, build ID, download size and age of the last check. For a custom server the panel reads the image header before writing flash. For GitHub releases the version and size come from the release before any download, and the build ID appears once a newer release has been downloaded.
 
 | Result | Panel behavior |
 | --- | --- |

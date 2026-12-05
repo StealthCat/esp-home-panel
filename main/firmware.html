@@ -6,18 +6,23 @@
 .wrap{max-width:860px}.card{margin:20px 0}header{margin:28px 0}dl{display:grid;grid-template-columns:110px 1fr;gap:12px}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}progress{width:100%;height:12px;accent-color:var(--accent);margin-top:20px}#status{white-space:pre-wrap}.error{color:#ffadb6}.ok{color:var(--accent)}small{color:var(--muted)}input[type=file]{border-style:dashed;padding:20px;margin:15px 0}p{color:var(--muted)}</style></head><body><main class="wrap">
 <a href="/#system">← System settings</a><header><h1>Firmware Update</h1><p>Update your panel over Wi-Fi. Your saved settings stay in place.</p></header>
 <section class="card"><h2>Installed firmware</h2><dl><dt>Version</dt><dd id="version">Loading…</dd><dt>Build</dt><dd id="build">—</dd><dt>Boot status</dt><dd id="boot">—</dd></dl></section>
-<section class="card"><h2>Firmware on update server</h2><dl><dt>Status</dt><dd id="remote-state">Loading…</dd><dt>Version</dt><dd id="remote-version">—</dd><dt>Build</dt><dd id="remote-build">—</dd><dt>Size</dt><dd id="remote-size">—</dd><dt>Last checked</dt><dd id="remote-age">—</dd></dl>
+<section class="card"><h2>Firmware on update server</h2><dl><dt>Source</dt><dd id="remote-source">—</dd><dt>Status</dt><dd id="remote-state">Loading…</dd><dt>Version</dt><dd id="remote-version">—</dd><dt>Build</dt><dd id="remote-build">—</dd><dt>Size</dt><dd id="remote-size">—</dd><dt>Last checked</dt><dd id="remote-age">—</dd></dl>
 <p>A check installs newer compatible firmware and restarts the panel.</p>
 <div class="actions"><button class="secondary" id="check-now" disabled>Check now</button></div><p id="check-status" role="status" aria-live="polite"></p></section>
-<section class="card"><h2>Automatic updates</h2><label for="source">Firmware image URL</label>
+<section class="card"><h2>Automatic updates</h2><label for="source-mode">Update source</label>
+<select id="source-mode" disabled><option value="off">Off</option><option value="github">GitHub releases</option><option value="url">Custom HTTPS server</option></select>
+<div id="github-fields"><label for="source-repo">GitHub repository</label>
+<input id="source-repo" maxlength="140" placeholder="StealthCat/esp-home-panel" autocapitalize="none" spellcheck="false" disabled>
+<p>Checks the repository's latest published release every two hours. Only a newer version is downloaded; it must match the release tag and GitHub's SHA-256 digest before it installs and restarts the panel.</p></div>
+<div id="url-fields"><label for="source">Firmware image URL</label>
 <input id="source" type="url" maxlength="511" placeholder="https://updates.example.com/panel/firmware.bin" disabled>
-<p>Check this direct HTTPS link every two hours. A newer version installs automatically and restarts the panel. Save an empty URL to turn checks off.</p>
-<button id="save-source" disabled>Save update URL</button><p id="source-status" role="status" aria-live="polite"></p>
-<h3>HTTPS certificate authority</h3><p id="ca-mode">Loading trust settings…</p>
+<p>Check this direct HTTPS link every two hours. A newer version installs automatically and restarts the panel.</p></div>
+<button id="save-source" disabled>Save update source</button><p id="source-status" role="status" aria-live="polite"></p>
+<div id="url-trust"><h3>HTTPS certificate authority</h3><p id="ca-mode">Loading trust settings…</p>
 <label for="ca-file">CA certificate (.pem)</label><input id="ca-file" type="file" accept=".pem,.crt,application/x-pem-file" disabled>
 <p>For a private HTTPS server, upload its CA certificate (up to 4 KiB) before saving the firmware URL.</p>
 <div class="actions"><button id="ca-upload" disabled>Upload CA certificate</button><button class="secondary" id="ca-remove" disabled>Use built-in authorities</button></div>
-<p id="ca-status" role="status" aria-live="polite"></p></section>
+<p id="ca-status" role="status" aria-live="polite"></p></div></section>
 <section class="card"><h2>Upload an update</h2><p>Choose the application <strong>firmware.bin</strong> built for this panel. Keep the panel powered until it finishes restarting.</p>
 <label for="file">Firmware file</label><input id="file" type="file" accept=".bin,application/octet-stream" disabled>
 <small id="limit">Checking available space…</small><p><small>Use the application file, not a bootloader, partition table, or combined flash image.</small></p>
@@ -29,11 +34,13 @@ const $=id=>document.getElementById(id);
 let info=null,busy=false;
 function status(message,error=false){$('status').textContent=message;$('status').className=error?'error':'';}
 function show(data){$('version').textContent=data.version;$('build').textContent=data.build.slice(0,16);$('boot').textContent=data.pending?'Checking startup…':'Ready';$('limit').textContent=`Maximum file size: ${(data.max_size/1048576).toFixed(1)} MiB`;}
-const REMOTE_TEXT={not_checked:'Not checked yet',disabled:'Automatic updates are off (no update URL)',current:'Up to date: the server has the installed version',older:'Server has an older version; it will not be installed',installing:'Installing a newer version…',rolled_back:'Newer build failed startup checks earlier; skipped',incompatible:'Server file is not firmware for this panel',error:'Last check failed'};
+const REMOTE_TEXT={not_checked:'Not checked yet',disabled:'Automatic updates are off',current:'Up to date: the server has the installed version',older:'Server has an older version; it will not be installed',installing:'Installing a newer version…',rolled_back:'Newer build failed startup checks earlier; skipped',incompatible:'Server file is not firmware for this panel',error:'Last check failed'};
 function ago(seconds){if(seconds<0)return 'Never';if(seconds<60)return 'Just now';const m=Math.round(seconds/60);return m<60?`${m} min ago`:`${Math.floor(m/60)} h ${m%60} min ago`;}
 function showRemote(data){
   const state=data.remote_state||'not_checked';
   $('remote-state').textContent=(REMOTE_TEXT[state]||state)+(data.remote_detail?` — ${data.remote_detail}`:'');
+  const mode=data.update_mode||(data.update_url?'url':'off');
+  $('remote-source').textContent=mode==='github'?`GitHub releases · ${data.update_repo}`:mode==='url'?'Custom HTTPS server':'Off';
   $('remote-state').className=state==='error'||state==='incompatible'?'error':state==='current'?'ok':'';
   const sameBuild=data.remote_build&&data.remote_build===data.build;
   $('remote-version').textContent=data.remote_version?`${data.remote_version}${data.remote_project&&data.remote_project!==data.project?` (${data.remote_project})`:''}`:'—';
@@ -66,7 +73,7 @@ async function checkNow(){
 $('check-now').addEventListener('click',checkNow);
 function enable(){const file=$('file').files[0];$('upload').disabled=busy||!info||info.pending||!file||!file.size||file.size>info.max_size;}
 async function fetchStatus(){const response=await fetch('/firmware/status',{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(8000)});if(!response.ok)throw Error(response.status===403?'Set an administrator password in Settings, then save and reboot before updating.':`Unable to read firmware status (${response.status}). Reload to sign in as admin.`);return response.json();}
-async function load(){try{info=await fetchStatus();show(info);showRemote(info);$('check-now').disabled=false;showCA(info.custom_ca);$('source').value=info.update_url||'';$('source').disabled=false;$('save-source').disabled=false;$('file').disabled=info.pending||!info.max_size;enable();status(info.pending?'Startup checks are running. Please wait…':'Choose a firmware file to begin.');if(info.pending)setTimeout(load,3000);}catch(e){status(e.message,true);$('limit').textContent='';}}
+async function load(){try{info=await fetchStatus();show(info);showRemote(info);$('check-now').disabled=false;showCA(info.custom_ca);$('source').value=info.update_url||'';$('source-repo').value=info.update_repo||'';$('source-mode').value=info.update_mode||(info.update_url?'url':'off');showSource();for(const id of ['source','source-repo','source-mode','save-source'])$(id).disabled=false;$('file').disabled=info.pending||!info.max_size;enable();status(info.pending?'Startup checks are running. Please wait…':'Choose a firmware file to begin.');if(info.pending)setTimeout(load,3000);}catch(e){status(e.message,true);$('limit').textContent='';}}
 function showCA(custom){
   $('ca-mode').textContent=custom?'Firmware downloads trust the uploaded CA.':'Firmware downloads trust the built-in certificate authorities.';
   $('ca-file').disabled=false;$('ca-remove').disabled=!custom;
@@ -86,16 +93,25 @@ async function saveCA(remove){
 }
 $('ca-upload').addEventListener('click',()=>saveCA(false));
 $('ca-remove').addEventListener('click',()=>saveCA(true));
+/* Show only the fields for the selected source; the CA applies to a custom server. */
+function showSource(){const mode=$('source-mode').value;$('github-fields').hidden=mode!=='github';$('url-fields').hidden=mode!=='url';$('url-trust').hidden=mode!=='url';}
+$('source-mode').addEventListener('change',showSource);
 $('save-source').addEventListener('click',async()=>{
-  const button=$('save-source'), input=$('source'), result=$('source-status');
-  button.disabled=true;input.disabled=true;
+  const fields=['source','source-repo','source-mode','save-source'], result=$('source-status');
+  const mode=$('source-mode').value, url=$('source').value.trim(), repo=$('source-repo').value.trim();
+  if(mode==='url'&&!url){result.textContent='Enter the firmware image URL, or choose Off.';return;}
+  for(const id of fields)$(id).disabled=true;
   try {
-    const url=input.value.trim();
-    const response=await fetch('/firmware/source',{method:'POST',headers:{'X-OTA-Token':info.token},body:url});
+    /* Body: "" turns updates off, "github:owner/name" selects releases, otherwise the URL. */
+    const body=mode==='github'?(repo?`github:${repo}`:'github'):mode==='url'?url:'';
+    const response=await fetch('/firmware/source',{method:'POST',headers:{'X-OTA-Token':info.token},body});
     if(!response.ok)throw Error(await response.text());
-    input.value=url;result.textContent=url?'Saved. The panel will check when online; use Check now to see the result.':'Automatic updates disabled.';
+    if(mode==='url')$('source').value=url;
+    if(mode==='github'&&!repo)$('source-repo').value='StealthCat/esp-home-panel';
+    info.update_mode=mode;
+    result.textContent=mode==='off'?'Automatic updates disabled.':'Saved. The panel will check when online; use Check now to see the result.';
   } catch(error){result.textContent=error.message;}
-  finally{button.disabled=false;input.disabled=false;}
+  finally{for(const id of fields)$(id).disabled=false;}
 });
 $('file').addEventListener('change',()=>{enable();const file=$('file').files[0];if(file&&info)status(file.size>info.max_size?'This file is too large. Select the application firmware.bin.':`${file.name} · ${(file.size/1048576).toFixed(2)} MiB`,file.size>info.max_size);});
 async function waitForRestart(oldToken){const deadline=Date.now()+150000;while(Date.now()<deadline){await new Promise(resolve=>setTimeout(resolve,3000));try{const data=await fetchStatus();if(data.token===oldToken)continue;show(data);if(data.pending){status('Panel restarted. Checking the new firmware…');continue;}info=data;busy=false;$('file').disabled=false;enable();if(data.build!==wantedBuild){status('The panel is running a different build. The update may have rolled back; check the installed build above.',true);}else{status('Update complete. The panel restarted and passed startup checks.');$('status').className='ok';}return;}catch(e){/* Wi-Fi is unavailable while the panel reboots. */}}busy=false;enable();status('Could not confirm the update. Reconnect to the panel and check its installed build before retrying.',true);}

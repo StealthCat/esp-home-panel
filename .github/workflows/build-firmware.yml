@@ -54,6 +54,7 @@ jobs:
           python tools/test_color_settings.py
           python tools/test_network_identity.py
           python tools/test_ota.py
+          python tools/test_release_info.py
           python tools/test_component_cmake.py
           node tools/test_firmware_ui.js
       - name: Build ESP32-S3 firmware

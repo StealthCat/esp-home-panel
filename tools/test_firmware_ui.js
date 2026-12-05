@@ -41,8 +41,22 @@ async function fixture(states=[ready], upload={status:200, responseText:'{"build
   assert.equal(f.nodes['ca-remove'].disabled,false);
   await f.nodes['ca-remove'].events.click();assert.equal(f.posts[1].options.body,'');
   assert.equal(f.nodes['ca-remove'].disabled,true);
+  assert.equal(f.nodes['source-mode'].value,'off');assert.equal(f.nodes['url-trust'].hidden,true);
+  f.nodes['source-mode'].value='url';f.nodes['source-mode'].events.change();
+  assert.equal(f.nodes['url-fields'].hidden,false);assert.equal(f.nodes['github-fields'].hidden,true);assert.equal(f.nodes['url-trust'].hidden,false);
   f.nodes.source.value='https://panel.example/firmware.bin';await f.nodes['save-source'].events.click();
   assert.equal(f.posts[2].url,'/firmware/source');assert.equal(f.posts[2].options.body,f.nodes.source.value);
+  // GitHub releases: default repository, a fork, and Off.
+  f.nodes['source-mode'].value='github';f.nodes['source-mode'].events.change();
+  assert.equal(f.nodes['github-fields'].hidden,false);assert.equal(f.nodes['url-trust'].hidden,true);
+  f.nodes['source-repo'].value='';await f.nodes['save-source'].events.click();
+  assert.equal(f.posts[3].options.body,'github');assert.equal(f.nodes['source-repo'].value,'StealthCat/esp-home-panel');
+  f.nodes['source-repo'].value=' someone/esp-home-panel ';await f.nodes['save-source'].events.click();
+  assert.equal(f.posts[4].options.body,'github:someone/esp-home-panel');
+  f.nodes['source-mode'].value='off';f.nodes['source-mode'].events.change();await f.nodes['save-source'].events.click();
+  assert.equal(f.posts[5].options.body,'');assert.match(f.nodes['source-status'].textContent,/disabled/);
+  f.nodes['source-mode'].value='url';f.nodes.source.value='';await f.nodes['save-source'].events.click();
+  assert.equal(f.posts.length,6);assert.match(f.nodes['source-status'].textContent,/Enter the firmware image URL/);
   f.nodes.file.files=[{name:'firmware.bin',size:8000000}];f.nodes.file.events.change();assert.equal(f.nodes.upload.disabled,true);
   f.nodes.file.files=[{name:'firmware.bin',size:4096}];f.nodes.file.events.change();assert.equal(f.nodes.upload.disabled,false);
   f=await fixture([{error:403}]);assert.match(f.nodes.status.textContent,/administrator password/);assert.equal(f.nodes.file.disabled,true);
@@ -69,6 +83,12 @@ async function fixture(states=[ready], upload={status:200, responseText:'{"build
   assert.equal(f.posts[0].url,'/firmware/check');assert.equal(f.posts[0].options.headers['X-OTA-Token'],'before');
   assert.match(f.nodes['remote-state'].textContent,/Up to date/);assert.equal(f.nodes['remote-build'].textContent,'aaaa (installed)');
   assert.equal(f.nodes['check-status'].textContent,'Check complete.');
+  // A panel on GitHub releases shows its source and the release version before any download.
+  f=await fixture([{...ready,update_mode:'github',update_repo:'StealthCat/esp-home-panel',remote_state:'current',remote_version:'test',remote_size:3670016,remote_age_s:5}]);
+  assert.equal(f.nodes['source-mode'].value,'github');assert.equal(f.nodes['source-repo'].value,'StealthCat/esp-home-panel');
+  assert.equal(f.nodes['remote-source'].textContent,'GitHub releases · StealthCat/esp-home-panel');
+  assert.equal(f.nodes['remote-version'].textContent,'test');assert.equal(f.nodes['remote-build'].textContent,'—');
+  assert.equal(f.nodes['url-trust'].hidden,true);
   f=await fixture([{...ready,remote_state:'error',remote_http:404,remote_detail:'Server returned HTTP 404',remote_age_s:30}]);
   assert.match(f.nodes['remote-state'].textContent,/failed — Server returned HTTP 404/);assert.equal(f.nodes['remote-state'].className,'error');
   assert.equal(f.nodes['remote-age'].textContent,'Just now');

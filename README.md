@@ -118,18 +118,19 @@ After the first full USB installation, sign in as **admin** and open **System �
 | To… | On the firmware page |
 | --- | --- |
 | Install a local build | Choose the application `firmware.bin` under **Upload an update**, then select **Upload & restart**. |
-| Enable automatic updates | If the host uses a private CA, upload its public PEM certificate first (one CA, up to 4 KiB). Save a direct HTTPS URL to the application binary. |
+| Update from GitHub releases | Choose **Update source → GitHub releases** and save. The panel installs newer published releases of `StealthCat/esp-home-panel` (or a fork you enter), verified against GitHub's SHA-256 digest. |
+| Update from your own server | Choose **Custom HTTPS server**. If the host uses a private CA, upload its public PEM certificate first (one CA, up to 4 KiB). Save a direct HTTPS URL to the application binary. |
 | Check immediately | Select **Check now**. A newer compatible version installs automatically and restarts the panel. |
-| Disable automatic updates | Clear the firmware image URL and select **Save update URL**. |
+| Disable automatic updates | Choose **Update source → Off** and select **Save update source**. |
 
-The panel checks after boot, after a source or CA change, and every two hours while online. Host the raw binary at a stable URL that returns HTTP 200 and `Content-Length` and serves the file directly without redirects. An update preserves panel settings. Changes to the bootloader or partition table require USB.
+The panel checks after boot, after a source or CA change, and every two hours while online. For a custom server, host the raw binary at a stable URL that returns HTTP 200 and `Content-Length` and serves the file directly without redirects. An update preserves panel settings. Changes to the bootloader or partition table require USB.
 
 Build locally to get `.pio/build/waveshare-7c-box/firmware.bin`, or extract it from the `esp-home-panel-ota-<commit>` artifact of a successful [firmware build](https://github.com/StealthCat/esp-home-panel/actions/workflows/build-firmware.yml). See the [firmware guide](docs/firmware-updates.md) for certificate setup, verification and rollback.
 
 <details>
 <summary>Firmware page on desktop and mobile</summary>
 
-![Firmware updater showing the installed build, server result, update URL and CA controls](docs/screenshots/firmware-desktop.png)
+![Firmware updater showing the installed build, the latest GitHub release result and the update source controls](docs/screenshots/firmware-desktop.png)
 
 [View the mobile screenshot](docs/screenshots/firmware-mobile.png)
 
