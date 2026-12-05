@@ -48,6 +48,7 @@ idf_component_register(
         "board_7c.c"
         "touch_guard.c"
         "iox_monitor.c"
+        "board_detect.c"
         "network.c"
         "network_identity.c"
         "settings.c"

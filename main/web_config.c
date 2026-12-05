@@ -18,6 +18,8 @@
 #include "esp_timer.h"
 #include "web_security.h"
 #include "ota_update.h"
+#include "board_status.h"
+#include "reset_reason.h"
 
 static const char *TAG = "web_config";
 static httpd_handle_t s_server;
@@ -367,6 +369,24 @@ static esp_err_t root_handler(httpd_req_t *req)
              network_config_ap_active() ? " &nbsp; Password: " : "",
              network_config_ap_active() ? network_get_config_ap_password() : "");
     ESP_ERROR_CHECK_WITHOUT_ABORT(send_chunk(req, buf));
+
+    /* Hardware faults (e.g. a sensor holding the I2C bus) keep the panel
+     * running without its screen or touch; say so here, where it is visible. */
+    const char *problem = board_7c_problem();
+    esp_reset_reason_t reset = esp_reset_reason();
+    if (problem && problem[0]) {
+        char escaped[400];
+        html_escape(problem, escaped, sizeof(escaped));
+        snprintf(buf, sizeof(buf), "<div class='notice error' role='alert'><b>Hardware problem:</b> %s"
+                 "<br>Last restart: %s.</div>", escaped, panel_reset_reason_text(reset));
+        ESP_ERROR_CHECK_WITHOUT_ABORT(send_chunk(req, buf));
+    } else if (reset == ESP_RST_BROWNOUT || reset == ESP_RST_PANIC || reset == ESP_RST_INT_WDT ||
+               reset == ESP_RST_TASK_WDT || reset == ESP_RST_WDT) {
+        snprintf(buf, sizeof(buf), "<div class='notice' role='status'>Last restart: %s.%s</div>",
+                 panel_reset_reason_text(reset), reset == ESP_RST_BROWNOUT ?
+                 " The 3.3 V supply dipped; check the power supply and any attached sensors." : "");
+        ESP_ERROR_CHECK_WITHOUT_ABORT(send_chunk(req, buf));
+    }
 
     snprintf(buf, sizeof(buf), "<nav id='settings-tabs' class='tabs' role='tablist' aria-label='Settings sections' hidden></nav><div id='save-notice' class='notice' role='status' aria-live='polite' hidden></div>"
              "<form id='settings-form' method='post' action='/save'><input type='hidden' name='csrf' value='%s'><div id='settings-grid' class='grid'>", web_security_token());

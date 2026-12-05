@@ -24,6 +24,8 @@ esp_err_t board_7c_set_backlight(uint8_t percent)
 
 void board_7c_service(void) {}
 
+const char *board_7c_problem(void) { return ""; }
+
 esp_err_t board_7c_init(board_7c_handles_t *handles)
 {
     ESP_RETURN_ON_FALSE(handles, ESP_ERR_INVALID_ARG, TAG, "handles is NULL");
@@ -46,7 +48,12 @@ esp_err_t board_7c_init(board_7c_handles_t *handles)
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "iox_monitor.h"
+#include "board_detect.h"
 #include "touch_guard.h"
+#include "esp_rom_sys.h"
+#include "nvs.h"
+#include <stdarg.h>
+#include <stdio.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -145,6 +152,71 @@ static void destroy_i2c_bus(void)
     s_i2c_scl = GPIO_NUM_NC;
 }
 
+/* Human-readable hardware fault for the web page; empty when healthy. */
+static char s_problem[192];
+
+static void set_problem(const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(s_problem, sizeof(s_problem), fmt, args);
+    va_end(args);
+    ESP_LOGE(TAG, "%s", s_problem);
+}
+
+const char *board_7c_problem(void) { return s_problem; }
+
+/* Open-drain GPIO access for i2c_bus_recover(), before the driver owns the pins. */
+typedef struct { gpio_num_t sda, scl; } line_pins_t;
+static void line_set_scl(void *ctx, bool high) { gpio_set_level(((line_pins_t *)ctx)->scl, high); }
+static void line_set_sda(void *ctx, bool high) { gpio_set_level(((line_pins_t *)ctx)->sda, high); }
+static bool line_get_scl(void *ctx) { return gpio_get_level(((line_pins_t *)ctx)->scl); }
+static bool line_get_sda(void *ctx) { return gpio_get_level(((line_pins_t *)ctx)->sda); }
+static void line_delay(void *ctx, unsigned us) { (void)ctx; esp_rom_delay_us(us); }
+
+static i2c_recover_result_t recover_pins(gpio_num_t sda, gpio_num_t scl)
+{
+    line_pins_t pins = { sda, scl };
+    const gpio_config_t cfg = {
+        .pin_bit_mask = (1ULL << sda) | (1ULL << scl),
+        .mode = GPIO_MODE_INPUT_OUTPUT_OD,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    if (gpio_config(&cfg) != ESP_OK) return I2C_RECOVER_IDLE;
+    const i2c_line_ops_t ops = {
+        line_set_scl, line_set_sda, line_get_scl, line_get_sda, line_delay, &pins,
+    };
+    i2c_recover_result_t result = i2c_bus_recover(&ops);
+    if (result != I2C_RECOVER_IDLE) {
+        ESP_LOGW(TAG, "I2C bus on SDA=%d SCL=%d: %s", sda, scl, i2c_recover_name(result));
+    }
+    return result;
+}
+
+/* Board type from an earlier boot. Kept outside "panelcfg" so a settings
+ * reset does not make the panel guess again. */
+static board_hint_t load_hint(void)
+{
+    nvs_handle_t nvs;
+    uint8_t value = BOARD_HINT_NONE;
+    if (nvs_open("board", NVS_READONLY, &nvs) == ESP_OK) {
+        if (nvs_get_u8(nvs, "profile", &value) != ESP_OK) value = BOARD_HINT_NONE;
+        nvs_close(nvs);
+    }
+    return value <= BOARD_HINT_TOUCH_LCD_7 ? (board_hint_t)value : BOARD_HINT_NONE;
+}
+
+static void save_hint(board_hint_t saved, board_hint_t detected)
+{
+    if (saved == detected) return;
+    nvs_handle_t nvs;
+    if (nvs_open("board", NVS_READWRITE, &nvs) != ESP_OK) return;
+    if (nvs_set_u8(nvs, "profile", detected) == ESP_OK) nvs_commit(nvs);
+    nvs_close(nvs);
+}
+
 static esp_err_t add_i2c_device(uint8_t address, i2c_master_dev_handle_t *handle)
 {
     const i2c_device_config_t cfg = {
@@ -228,47 +300,59 @@ static void log_i2c_devices(void)
     }
 }
 
-static esp_err_t detect_and_init_i2c(void)
+#define BOX_PROBE_ATTEMPTS 4
+
+/* Probe the 7C-BOX expander, clearing the bus and retrying on failure.
+ * Leaves the bus created on GPIO47/48 unless it asks to try the LCD-7 layout. */
+static esp_err_t probe_box(board_hint_t hint, board_detect_t *decision)
 {
-    /*
-     * Newer 7C-BOX:
-     *   I2C SDA/SCL = GPIO47/GPIO48
-     *   RGB G5/G6   = GPIO9/GPIO8
-     *   IO extension controller responds at 0x24 as a register-mapped device.
-     *
-     * Earlier/non-BOX ESP32-S3-Touch-LCD-7:
-     *   I2C SDA/SCL = GPIO8/GPIO9
-     *   RGB G5/G6   = GPIO48/GPIO47
-     *   CH422G uses command addresses such as 0x24 (WR_SET) and 0x38 (WR_IO).
-     */
-    ESP_RETURN_ON_ERROR(create_i2c_bus(BOX_I2C_SDA, BOX_I2C_SCL), TAG,
-                        "7C-BOX I2C probe bus init failed");
-
-    if (i2c_master_probe(s_i2c_bus, BOX_IOX_ADDR, 100) == ESP_OK) {
-        s_hw_profile = HW_PROFILE_7C_BOX;
-        ESP_LOGI(TAG, "Detected Waveshare ESP32-S3-Touch-LCD-7C-BOX hardware");
-
-        ESP_RETURN_ON_ERROR(add_i2c_device(BOX_IOX_ADDR, &s_box_iox), TAG,
-                            "7C-BOX IO expander add failed");
-        ESP_RETURN_ON_ERROR(box_write3(BOX_IOX_REG_MODE, 0xFFFF), TAG,
-                            "7C-BOX IO expander mode write failed");
-        ESP_RETURN_ON_ERROR(box_write3(BOX_IOX_REG_OUTPUT, s_box_output), TAG,
-                            "7C-BOX IO expander output write failed");
-        return ESP_OK;
+    for (unsigned attempt = 0;; ++attempt) {
+        recover_pins(BOX_I2C_SDA, BOX_I2C_SCL);
+        esp_err_t err = create_i2c_bus(BOX_I2C_SDA, BOX_I2C_SCL);
+        if (err != ESP_OK) {
+            *decision = BOARD_DETECT_BUS_FAULT;
+            return err;
+        }
+        esp_err_t probe = i2c_master_probe(s_i2c_bus, BOX_IOX_ADDR, 100);
+        *decision = board_detect_next(hint, probe, attempt, BOX_PROBE_ATTEMPTS);
+        if (*decision != BOARD_DETECT_RETRY) return probe;
+        /* ESP_ERR_NOT_FOUND is a NACK; anything else means the bus itself failed. */
+        ESP_LOGW(TAG, "7C-BOX expander probe %u/%u: %s; clearing the bus and retrying",
+                 attempt + 1, BOX_PROBE_ATTEMPTS, esp_err_to_name(probe));
+        destroy_i2c_bus();
+        vTaskDelay(pdMS_TO_TICKS(50 * (attempt + 1))); /* let a sagging rail recover */
     }
+}
 
-    ESP_LOGI(TAG, "No 7C-BOX expander on GPIO47/GPIO48; trying ESP32-S3-Touch-LCD-7 layout");
-    log_i2c_devices();
-    destroy_i2c_bus();
+static esp_err_t init_box(void)
+{
+    s_hw_profile = HW_PROFILE_7C_BOX;
+    ESP_LOGI(TAG, "Detected Waveshare ESP32-S3-Touch-LCD-7C-BOX hardware");
+    ESP_RETURN_ON_ERROR(add_i2c_device(BOX_IOX_ADDR, &s_box_iox), TAG,
+                        "7C-BOX IO expander add failed");
+    ESP_RETURN_ON_ERROR(box_write3(BOX_IOX_REG_MODE, 0xFFFF), TAG,
+                        "7C-BOX IO expander mode write failed");
+    ESP_RETURN_ON_ERROR(box_write3(BOX_IOX_REG_OUTPUT, s_box_output), TAG,
+                        "7C-BOX IO expander output write failed");
+    return ESP_OK;
+}
 
+/* Try the ESP32-S3-Touch-LCD-7 (CH422G) layout. On failure the bus is deleted. */
+static esp_err_t init_lcd7(void)
+{
+    recover_pins(LCD7_I2C_SDA, LCD7_I2C_SCL);
     ESP_RETURN_ON_ERROR(create_i2c_bus(LCD7_I2C_SDA, LCD7_I2C_SCL), TAG,
                         "Touch-LCD-7 I2C bus init failed");
 
-    esp_err_t wr_set_probe = i2c_master_probe(s_i2c_bus, CH422G_WR_SET_ADDR, 100);
-    esp_err_t wr_io_probe = i2c_master_probe(s_i2c_bus, CH422G_WR_IO_ADDR, 100);
-    if (wr_set_probe != ESP_OK && wr_io_probe != ESP_OK) {
+    bool found = false;
+    for (unsigned attempt = 0; attempt < 2 && !found; ++attempt) {
+        if (attempt) vTaskDelay(pdMS_TO_TICKS(50));
+        found = i2c_master_probe(s_i2c_bus, CH422G_WR_SET_ADDR, 100) == ESP_OK ||
+                i2c_master_probe(s_i2c_bus, CH422G_WR_IO_ADDR, 100) == ESP_OK;
+    }
+    if (!found) {
         log_i2c_devices();
-        ESP_LOGE(TAG, "Neither supported Waveshare 7-inch hardware profile was detected");
+        destroy_i2c_bus();
         return ESP_ERR_NOT_FOUND;
     }
 
@@ -285,8 +369,58 @@ static esp_err_t detect_and_init_i2c(void)
                         "CH422G output-enable write failed");
     ESP_RETURN_ON_ERROR(ch422g_write(s_ch422g_wr_io, s_ch422g_output), TAG,
                         "CH422G output write failed");
-
     return ESP_OK;
+}
+
+static esp_err_t detect_and_init_i2c(void)
+{
+    /*
+     * Newer 7C-BOX:
+     *   I2C SDA/SCL = GPIO47/GPIO48
+     *   RGB G5/G6   = GPIO9/GPIO8
+     *   IO extension controller responds at 0x24 as a register-mapped device.
+     *
+     * Earlier/non-BOX ESP32-S3-Touch-LCD-7:
+     *   I2C SDA/SCL = GPIO8/GPIO9
+     *   RGB G5/G6   = GPIO48/GPIO47
+     *   CH422G uses command addresses such as 0x24 (WR_SET) and 0x38 (WR_IO).
+     *
+     * Accessories share these buses. One failed probe must not be mistaken
+     * for the other board, whose I2C pins are this board's display lines.
+     */
+    board_hint_t hint = load_hint();
+    if (hint == BOARD_HINT_TOUCH_LCD_7) {
+        if (init_lcd7() == ESP_OK) return ESP_OK;
+        ESP_LOGW(TAG, "Saved Touch-LCD-7 profile did not answer; probing for a 7C-BOX");
+    }
+
+    board_detect_t decision;
+    esp_err_t probe = probe_box(hint, &decision);
+    if (decision == BOARD_DETECT_USE_BOX) {
+        ESP_RETURN_ON_ERROR(init_box(), TAG, "7C-BOX IO expander init failed");
+        save_hint(hint, BOARD_HINT_7C_BOX);
+        return ESP_OK;
+    }
+    if (decision == BOARD_DETECT_BUS_FAULT) {
+        if (s_i2c_bus) log_i2c_devices();
+        set_problem("The 7C-BOX I2C bus did not answer (%s). Check that every sensor is powered "
+                    "from 3.3 V, the C4001 switch is set to I2C, and wiring is short; then "
+                    "power the panel off and on.", esp_err_to_name(probe));
+        return ESP_ERR_TIMEOUT;
+    }
+
+    ESP_LOGI(TAG, "No 7C-BOX expander on GPIO47/GPIO48 (%s); trying ESP32-S3-Touch-LCD-7 layout",
+             esp_err_to_name(probe));
+    log_i2c_devices();
+    destroy_i2c_bus();
+    if (hint != BOARD_HINT_TOUCH_LCD_7 && init_lcd7() == ESP_OK) {
+        save_hint(hint, BOARD_HINT_TOUCH_LCD_7);
+        return ESP_OK;
+    }
+    set_problem("No supported panel answered on I2C (7C-BOX expander: %s; CH422G: not found). "
+                "A sensor may be holding the bus: disconnect sensors, power-cycle, then "
+                "reconnect them one at a time.", esp_err_to_name(probe));
+    return ESP_ERR_NOT_FOUND;
 }
 
 bool board_7c_has_pwm_backlight(void) { return s_hw_profile == HW_PROFILE_7C_BOX; }
@@ -461,8 +595,13 @@ static esp_err_t touch_init(esp_lcd_touch_handle_t *out_touch)
         .driver_data = &gt911_cfg,
     };
 
-    ESP_RETURN_ON_ERROR(esp_lcd_touch_new_i2c_gt911(touch_io, &touch_cfg, out_touch), TAG,
-                        "GT911 init failed");
+    esp_err_t err = esp_lcd_touch_new_i2c_gt911(touch_io, &touch_cfg, out_touch);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "GT911 init failed: %s", esp_err_to_name(err));
+        esp_lcd_panel_io_del(touch_io); /* retried by the caller */
+        *out_touch = NULL;
+        return err;
+    }
     /* The bus is shared with optional sensors; a transient I2C error during a
      * touch read must not abort the firmware from inside esp_lvgl_port. */
     touch_guard_install(*out_touch);
@@ -563,12 +702,39 @@ esp_err_t board_7c_init(board_7c_handles_t *handles)
     if (!s_iox_lock) s_iox_lock = xSemaphoreCreateRecursiveMutex();
     ESP_RETURN_ON_FALSE(s_iox_lock, ESP_ERR_NO_MEM, TAG, "IO expander lock allocation failed");
 
+    s_problem[0] = '\0';
     ESP_RETURN_ON_ERROR(detect_and_init_i2c(), TAG, "Hardware profile / I2C init failed");
     ESP_RETURN_ON_ERROR(board_7c_set_backlight(0), TAG, "Backlight off failed");
-    ESP_RETURN_ON_ERROR(touch_init(&handles->touch), TAG, "Touch init failed");
-    ESP_RETURN_ON_ERROR(lcd_init(&handles->panel), TAG, "LCD init failed");
 
-    ESP_RETURN_ON_ERROR(board_7c_set_backlight(settings_get()->backlight_percent), TAG, "Backlight on failed");
+    /* A sensor on the shared bus can disturb the first transfers. Retry, and
+     * if touch still fails keep going: a display without touch, plus the web
+     * page for diagnosis and updates, beats a reboot loop. */
+    esp_err_t touch_err = ESP_FAIL;
+    for (unsigned attempt = 0; attempt < 3 && touch_err != ESP_OK; ++attempt) {
+        if (attempt) {
+            i2c_master_bus_reset(s_i2c_bus);
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        touch_err = touch_init(&handles->touch);
+    }
+    if (touch_err != ESP_OK) {
+        handles->touch = NULL;
+        set_problem("The touch controller did not answer on I2C (%s); touch is disabled until "
+                    "restart. Check sensor wiring and power on the shared I2C bus.",
+                    esp_err_to_name(touch_err));
+    }
+
+    if (lcd_init(&handles->panel) != ESP_OK) {
+        set_problem("The LCD panel failed to initialize; see the serial log.");
+        return ESP_FAIL;
+    }
+
+    /* Start dim and let the display policy ramp up: keeps the boot current
+     * peak (backlight + Wi-Fi + accessories on one 3.3 V rail) lower. */
+    uint8_t target = settings_get()->backlight_percent;
+    ESP_RETURN_ON_ERROR(board_7c_set_backlight(target < BOARD_BOOT_BACKLIGHT_MAX ? target :
+                                               BOARD_BOOT_BACKLIGHT_MAX),
+                        TAG, "Backlight on failed");
 
     ESP_LOGI(TAG, "Waveshare panel ready: 800x480 RGB565 + GT911 (%s)",
              s_hw_profile == HW_PROFILE_7C_BOX ? "7C-BOX" : "ESP32-S3-Touch-LCD-7");
