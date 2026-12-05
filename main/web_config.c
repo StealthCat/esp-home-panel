@@ -25,6 +25,10 @@ static const char *TAG = "web_config";
 static httpd_handle_t s_server;
 
 #include "web_config_assets.h"
+#include "log_buffer.h"
+#include "esp_app_desc.h"
+#include "esp_check.h"
+#include "esp_heap_caps.h"
 
 static void html_escape(const char *src, char *dst, size_t dst_size)
 {
@@ -334,6 +338,66 @@ static esp_err_t sensor_status_handler(httpd_req_t *req)
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, response);
+}
+
+/* Recent console output plus a short state summary, as plain text, for
+ * diagnosing a panel without a serial cable. Read only. */
+static esp_err_t log_handler(httpd_req_t *req)
+{
+    if (!web_security_authorize(req, false)) return ESP_OK;
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+
+    const panel_settings_t *cfg = settings_get();
+    presence_diagnostic_t radar = c4001_diagnostic();
+    ambient_light_reading_t light = sensors_ambient_light();
+    const char *problem = board_7c_problem();
+    int64_t uptime = esp_timer_get_time() / 1000000;
+    char head[768];
+    snprintf(head, sizeof(head),
+        "ESP Home Panel %s\n"
+        "Uptime: %lldd %02lld:%02lld:%02lld\n"
+        "Last restart: %s\n"
+        "Free memory: internal %u (lowest %u), external %u bytes\n"
+        "Network: %s, IP %s\n"
+        "Hardware: %s\n"
+        "Light sensor: %s\n"
+        "Radar: %s, address 0x%02X, %s",
+        esp_app_get_description()->version,
+        (long long)(uptime / 86400), (long long)(uptime / 3600 % 24),
+        (long long)(uptime / 60 % 60), (long long)(uptime % 60),
+        panel_reset_reason_text(esp_reset_reason()),
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+        (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+        network_is_connected() ? "connected" : "not connected",
+        network_get_sta_ip() ? network_get_sta_ip() : "none",
+        problem && problem[0] ? problem : "no problem reported",
+        !cfg->ambient_light_enabled ? "disabled" : light.available ? "reading" : "unavailable",
+        cfg->presence_enabled ? "enabled" : "disabled", cfg->presence_address,
+        radar.reason ? radar.reason : "");
+    ESP_RETURN_ON_ERROR(send_chunk(req, head), TAG, "log header");
+    if (radar.status_valid) {
+        snprintf(head, sizeof(head), " (status 0x%02X)", radar.raw_status);
+        ESP_RETURN_ON_ERROR(send_chunk(req, head), TAG, "log header");
+    }
+    ESP_RETURN_ON_ERROR(send_chunk(req,
+        "\n\n----- Device log (oldest first; kept across restarts, cleared by power loss) -----\n"),
+        TAG, "log header");
+
+    char *log = heap_caps_malloc(LOG_RING_SIZE + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!log) log = malloc(LOG_RING_SIZE + 1);
+    if (!log) {
+        send_chunk(req, "(not enough memory to copy the log)\n");
+        return httpd_resp_send_chunk(req, NULL, 0);
+    }
+    size_t size = log_buffer_copy(log, LOG_RING_SIZE);
+    log[size] = '\0';
+    esp_err_t err = size ? httpd_resp_send_chunk(req, log, size) : ESP_OK;
+    free(log);
+    if (err != ESP_OK) return err;
+    return httpd_resp_send_chunk(req, NULL, 0);
 }
 
 static esp_err_t root_handler(httpd_req_t *req)
@@ -664,6 +728,9 @@ static esp_err_t root_handler(httpd_req_t *req)
         "<p class='muted'>Install a new firmware version from your browser. Your saved settings stay in place.</p>"
         "<a class='button-link secondary' href='/firmware'>Open firmware updater &rarr;</a>"
         "<p class='hint'>Set an administrator password before your first upload.</p></section>"
+        "<section class='card' data-tab='system'><h2>Diagnostics</h2>"
+        "<p class='muted'>Recent device messages and a status summary, for troubleshooting without a serial cable. The log survives restarts but not a power cycle.</p>"
+        "<a class='button-link secondary' href='/api/logs' target='_blank' rel='noopener'>Open device log &rarr;</a></section>"
         "<section class='card full danger-card' data-tab='system'><h2>Restart or reset</h2>"
         "<p class='hint'>Reboot keeps your saved settings. Unsaved edits will be discarded.</p>"
         "<p class='hint'>Reset configuration restores firmware defaults for Wi-Fi, MQTT, display, sensors, and administrator access, and clears the automatic update URL and any uploaded update certificate. The panel will restart.</p>"
@@ -1070,7 +1137,7 @@ esp_err_t web_config_start(void)
 
     web_security_init();
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 12;
+    config.max_uri_handlers = 14;
     config.stack_size = 12288;
     config.lru_purge_enable = true;
 
@@ -1106,6 +1173,12 @@ esp_err_t web_config_start(void)
         .method = HTTP_GET,
         .handler = sensor_status_handler,
     };
+    const httpd_uri_t logs = {
+        .uri = "/api/logs",
+        .method = HTTP_GET,
+        .handler = log_handler,
+    };
+    ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &logs));
     ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &sensor_status));
     ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &reboot));
     ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &root));

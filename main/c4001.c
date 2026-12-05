@@ -29,6 +29,12 @@ static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static presence_diagnostic_t s_diagnostic = {.reason = "Waiting for first radar poll"};
 static const char *TAG = "c4001";
 static const char *s_logged_reason; /* reasons are static strings */
+static esp_err_t s_error;      /* last failed I2C transfer in this poll */
+static unsigned s_stop_retries;
+/* After a stop command some radars do not answer for longer than the 200 ms
+ * DFRobot's library waits. Ask again for up to 3 s before starting over:
+ * starting over repeats the stop command and can fail the same way forever. */
+#define STOP_STATUS_RETRIES 14
 
 presence_diagnostic_t c4001_diagnostic(void)
 {
@@ -47,9 +53,10 @@ static void log_diagnostic(const char *reason, bool fault, bool status_valid, ui
     const panel_settings_t *cfg = settings_get();
     unsigned address = cfg ? cfg->presence_address : 0;
     if (fault && status_valid) {
-        ESP_LOGW(TAG, "Radar 0x%02X: %s (status 0x%02X)", address, reason, status);
+        ESP_LOGW(TAG, "Radar 0x%02X: %s (status 0x%02X, I2C %s)", address, reason, status,
+                 esp_err_to_name(s_error));
     } else if (fault) {
-        ESP_LOGW(TAG, "Radar 0x%02X: %s", address, reason);
+        ESP_LOGW(TAG, "Radar 0x%02X: %s (I2C %s)", address, reason, esp_err_to_name(s_error));
     } else {
         ESP_LOGI(TAG, "Radar 0x%02X: %s", address, reason);
     }
@@ -84,13 +91,17 @@ static void store_reading(bool available, bool occupied, int64_t now)
 
 static esp_err_t read_register(uint8_t reg, uint8_t *data, size_t size)
 {
-    return i2c_master_transmit_receive(s_device, &reg, 1, data, size, 20);
+    esp_err_t err = i2c_master_transmit_receive(s_device, &reg, 1, data, size, 20);
+    if (err != ESP_OK) s_error = err;
+    return err;
 }
 
 static esp_err_t command(uint8_t reg, uint8_t value)
 {
     uint8_t bytes[] = {reg, value};
-    return i2c_master_transmit(s_device, bytes, sizeof(bytes), 20);
+    esp_err_t err = i2c_master_transmit(s_device, bytes, sizeof(bytes), 20);
+    if (err != ESP_OK) s_error = err;
+    return err;
 }
 
 static void desired_config(const panel_settings_t *cfg, uint8_t data[11])
@@ -115,6 +126,7 @@ void c4001_poll(void)
     int64_t now = esp_timer_get_time();
     if (now < s_due_us) return;
     s_due_us = now + 500000;
+    s_error = ESP_OK;
     i2c_master_bus_handle_t bus = board_7c_i2c_bus();
     if (!bus) {
         store_diagnostic("I2C bus unavailable", true, false, false, false, 0);
@@ -126,7 +138,8 @@ void c4001_poll(void)
     if (!s_device) {
         /* Probe before creating the device: detect wiring and address mismatches.
          * Only probe while initializing, never in the HTTP server task. */
-        if (i2c_master_probe(bus, cfg->presence_address, 20) != ESP_OK) {
+        s_error = i2c_master_probe(bus, cfg->presence_address, 20);
+        if (s_error != ESP_OK) {
             uint8_t other = cfg->presence_address == 0x2A ? 0x2B : 0x2A;
             alternate = i2c_master_probe(bus, other, 20) == ESP_OK;
             responding = alternate;
@@ -180,11 +193,24 @@ void c4001_poll(void)
         return;
     case STOPPED:
         if (read_register(REG_STATUS, &status, 1) != ESP_OK) {
+            if (s_stop_retries++ < STOP_STATUS_RETRIES) {
+                if (s_stop_retries == 1) {
+                    ESP_LOGW(TAG, "Radar 0x%02X: no answer after stop (I2C %s); waiting",
+                             (unsigned)cfg->presence_address, esp_err_to_name(s_error));
+                }
+                s_due_us = now + 200000;
+                return;
+            }
             reason = "Cannot read radar status after stop";
             responding = false;
             goto failed;
         }
         status_valid = true;
+        if (s_stop_retries) {
+            ESP_LOGI(TAG, "Radar 0x%02X: answered %u ms after stop",
+                     (unsigned)cfg->presence_address, 200 + s_stop_retries * 200);
+        }
+        s_stop_retries = 0;
         if ((status & 0x83) != 0x80) {
             reason = "Radar did not stop in presence mode";
             goto failed;
@@ -251,5 +277,6 @@ failed:
     store_diagnostic(reason, true, responding, alternate, status_valid, status);
     store_reading(false, false, now);
     s_stage = CHECK_MODE;
+    s_stop_retries = 0;
     s_due_us = now + 5000000;
 }

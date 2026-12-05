@@ -25,6 +25,8 @@ typedef int portMUX_TYPE;
 #define portEXIT_CRITICAL(x) ((void)(x))
 static int64_t now, ready_at;
 static bool failed, no_bus, corrupt_config;
+static int deaf_reads; /* reads that get no answer, as from a radar still busy stopping */
+static const char *esp_err_to_name(int e) {return e==0?"ESP_OK":"ESP_ERR_TIMEOUT";}
 static int adds, saves, toggles, writes, expected_address=42;
 static uint8_t registers[256];
 static int64_t esp_timer_get_time(void) {return now;}
@@ -61,6 +63,7 @@ static int i2c_master_transmit(void *d,const uint8_t *v,size_t n,int timeout) {
 static int i2c_master_transmit_receive(void *d,const uint8_t *v,size_t n,uint8_t *r,size_t m,int timeout) {
  assert(d && n==1 && timeout==20 && now>=ready_at);
  if(failed)return -1;
+ if(deaf_reads>0){deaf_reads--;return -1;}
  memcpy(r,registers+*v,m);return 0;
 }
 '''
@@ -95,6 +98,17 @@ int main(void){
  for(int i=0;i<40;i++)tick(200000);
  assert(!c4001_reading().available); /* rejected readback must not report vacancy */
  corrupt_config=false;until_ready();
+ /* A radar that is slow to answer after "stop" is waited for, not restarted. */
+ s_stage=CHECK_MODE;s_due_us=0;store_reading(false,false,now);
+ tick(1000000);assert(s_stage==STOPPED);before=writes;warnings_before=log_warnings;
+ deaf_reads=10;until_ready();assert(deaf_reads==0 && writes==before+1 && log_warnings==warnings_before+1);
+ /* One that never answers is reported with the bus error, then retried from the start. */
+ s_stage=CHECK_MODE;s_due_us=0;store_reading(false,false,now);
+ tick(1000000);assert(s_stage==STOPPED);deaf_reads=1000;
+ for(int i=0;i<20 && s_stage==STOPPED;i++)tick(200000);
+ assert(s_stage==CHECK_MODE && strstr(c4001_diagnostic().reason,"after stop"));
+ assert(strstr(last_log,"Cannot read radar status after stop (I2C ESP_ERR_TIMEOUT)"));
+ deaf_reads=0;until_ready();
  cfg.presence_enabled=0;before=writes;tick(1000000);assert(writes==before);
  /* Other selectable address works on a fresh boot. */
  s_device=NULL;s_stage=CHECK_MODE;s_due_us=0;store_reading(false,false,now);

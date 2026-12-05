@@ -7,7 +7,7 @@ Open the panel's network address in a browser. Settings are grouped into six tab
 - **Home Assistant:** MQTT connection, discovery, and entity mappings.
 - **Weather:** direct Ambient/WU station, API keys, forecast source, units and polling.
 - **Sensors:** VEML7700 ambient light and Gravity C4001 presence settings.
-- **System:** administrator password (required before the first save), firmware updater, reboot, and configuration reset.
+- **System:** administrator password (required before the first save), firmware updater, device log, reboot, and configuration reset.
 
 Edits remain in the form when switching tabs. **Save & restart** saves all tabs together and restarts the panel. The save bar indicates unsaved changes; **Discard changes** restores the values loaded when the page opened. Leaving the page with unsaved edits triggers the browser's warning. Password fields remain blank on load; leaving them blank keeps the existing passwords.
 
@@ -24,3 +24,14 @@ Firmware uploads use the dedicated updater linked from **System**. **Reboot**, b
 Weather configuration has its own Weather tab and does not require Home Assistant. Presence sleep and automatic
 brightness are under Display. See [weather and display setup](weather-display.md)
 for hardware support and provider setup.
+
+## Device log (remote diagnostics)
+
+**System → Diagnostics → Open device log** opens `GET /api/logs`, a plain-text page for troubleshooting a panel without a serial cable. It uses the same administrator sign-in as the settings page and can also be fetched with `curl -u admin:<password> http://<panel>/api/logs`.
+
+The page starts with a summary (firmware version, uptime, last restart reason, free memory, network, hardware problem, sensor state) followed by the most recent console messages, oldest first. Reload the page to refresh it.
+
+- The log holds roughly the last 12 KB of messages; older lines are dropped.
+- It is kept in memory across restarts, crashes and watchdog resets, with a `===== restart: … =====` line marking each boot, so the messages leading up to a restart can still be read. A power cycle or brownout clears it.
+- A crash's register dump and backtrace are printed by the boot ROM path and are not captured; the restart reason and the lines before the crash are.
+- The log can contain network names, addresses and entity IDs. It never contains passwords or API keys.

@@ -1,0 +1,30 @@
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/*
+ * Recent console output, kept in RAM so it can be read from the web page
+ * without a serial cable. The buffer is not cleared by a restart (only by a
+ * power cycle), so the lines leading up to a crash or watchdog reset remain.
+ */
+#define LOG_RING_SIZE 12288
+
+typedef struct {
+    uint32_t magic;
+    uint32_t head;   /* next write position */
+    uint32_t length; /* valid bytes, at most LOG_RING_SIZE */
+    uint32_t check;  /* detects indices left over from other firmware or a power cycle */
+    bool escape;     /* inside a terminal colour sequence */
+    char data[LOG_RING_SIZE];
+} log_ring_t;
+
+/* Ring primitives: no locking, no platform calls (host tested). */
+void log_ring_open(log_ring_t *ring);
+void log_ring_write(log_ring_t *ring, const char *text, size_t size);
+size_t log_ring_read(const log_ring_t *ring, char *out, size_t size);
+
+/* Start capturing ESP_LOG output. Call once, first thing in app_main. */
+void log_buffer_start(const char *restart_reason);
+/* Copy the log, oldest first; returns the number of bytes written to out. */
+size_t log_buffer_copy(char *out, size_t size);
