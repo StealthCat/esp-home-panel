@@ -61,6 +61,19 @@ static int hex_value(char c)
 }
 
 /* Accept only a complete #RRGGBB value, including black (zero). */
+/* "HH:MM" (as sent by <input type=time>) to minutes after midnight. */
+static bool parse_time_of_day(const char *text, uint16_t *minutes)
+{
+    if (strlen(text) != 5 || text[2] != ':') return false;
+    for (int i = 0; i < 5; ++i)
+        if (i != 2 && (text[i] < '0' || text[i] > '9')) return false;
+    unsigned hour = (unsigned)(text[0] - '0') * 10 + (unsigned)(text[1] - '0');
+    unsigned minute = (unsigned)(text[3] - '0') * 10 + (unsigned)(text[4] - '0');
+    if (hour > 23 || minute > 59) return false;
+    *minutes = (uint16_t)(hour * 60 + minute);
+    return true;
+}
+
 static bool parse_preset_color(const char *text, uint32_t *rgb)
 {
     if (strlen(text) != 7 || text[0] != '#') return false;
@@ -457,6 +470,20 @@ static esp_err_t root_handler(httpd_req_t *req)
     ESP_ERROR_CHECK_WITHOUT_ABORT(send_chunk(req, buf));
     snprintf(buf, sizeof(buf), "<label>Stay awake after touch (minutes)</label><input name='touch_wake_minutes' type='number' required min='1' max='30' value='%u'>", cfg->touch_wake_minutes);
     ESP_ERROR_CHECK_WITHOUT_ABORT(send_chunk(req, buf));
+    snprintf(buf, sizeof(buf),
+             "<label>Touch-only hours</label><select name='quiet_hours_enabled'>"
+             "<option value='0'%s>Off</option><option value='1'%s>On</option></select>"
+             "<div class='row'><div><label>From</label><input name='quiet_start' type='time' required value='%02u:%02u'></div>"
+             "<div><label>Until</label><input name='quiet_end' type='time' required value='%02u:%02u'></div></div>"
+             "<label>Turn off after inactivity (seconds)</label>"
+             "<input name='quiet_idle_seconds' type='number' required min='10' max='255' value='%u'>"
+             "<p class='hint'>During these hours the screen turns off after this long without a touch, and only a "
+             "touch wakes it; the presence sensor is ignored. The window may cross midnight; the same start and "
+             "end time means all day. Uses the panel's timezone and needs the clock to be set (Wi-Fi).</p>",
+             cfg->quiet_hours_enabled ? "" : " selected", cfg->quiet_hours_enabled ? " selected" : "",
+             cfg->quiet_start_minute / 60, cfg->quiet_start_minute % 60,
+             cfg->quiet_end_minute / 60, cfg->quiet_end_minute % 60, cfg->quiet_idle_seconds);
+    ESP_ERROR_CHECK_WITHOUT_ABORT(send_chunk(req, buf));
     snprintf(buf, sizeof(buf), "<label>Automatic brightness</label><select name='auto_brightness'><option value='0'%s>Off</option><option value='1'%s>On</option></select>", cfg->auto_brightness ? "" : " selected", cfg->auto_brightness ? " selected" : "");
     ESP_ERROR_CHECK_WITHOUT_ABORT(send_chunk(req, buf));
     snprintf(buf, sizeof(buf), "<label>Minimum brightness (%%)</label><input name='brightness_min' type='number' required min='5' max='100' value='%u'>", cfg->brightness_min);
@@ -815,6 +842,8 @@ static esp_err_t save_handler(httpd_req_t *req)
         {"sleep_enabled", &updated.sleep_enabled, 0, 1},
         {"sleep_delay_seconds", &updated.sleep_delay_seconds, 5, 240},
         {"touch_wake_minutes", &updated.touch_wake_minutes, 1, 30},
+        {"quiet_hours_enabled", &updated.quiet_hours_enabled, 0, 1},
+        {"quiet_idle_seconds", &updated.quiet_idle_seconds, 10, 255},
         {"auto_brightness", &updated.auto_brightness, 0, 1},
         {"brightness_min", &updated.brightness_min, 5, 100},
         {"brightness_max", &updated.brightness_max, 5, 100},
@@ -839,6 +868,17 @@ static esp_err_t save_handler(httpd_req_t *req)
                 return ESP_OK;
             }
             *sensor_fields[i].value = (uint8_t)value;
+        }
+    }
+
+    /* Missing fields keep the saved window (older clients). */
+    const char *time_fields[] = {"quiet_start", "quiet_end"};
+    uint16_t *time_targets[] = {&updated.quiet_start_minute, &updated.quiet_end_minute};
+    for (unsigned i = 0; i < 2; ++i) {
+        if (form_get(body, time_fields[i], tmp, sizeof(tmp)) && !parse_time_of_day(tmp, time_targets[i])) {
+            free(body);
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid touch-only hours. Use HH:MM (24-hour).");
+            return ESP_OK;
         }
     }
 

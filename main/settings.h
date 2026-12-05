@@ -85,6 +85,13 @@ typedef struct {
     char weather_forecast_key[129];
     uint8_t theme;
     uint8_t backlight_percent;
+
+    /* Touch-only hours: in this daily window the screen turns off after
+     * quiet_idle_seconds without a touch and only a touch wakes it. */
+    uint8_t quiet_hours_enabled;
+    uint8_t quiet_idle_seconds;   /* 10-255 */
+    uint16_t quiet_start_minute;  /* minute of the local day, 0-1439 */
+    uint16_t quiet_end_minute;    /* may be earlier than start (crosses midnight) */
 } panel_settings_t;
 
 esp_err_t settings_init(void);
