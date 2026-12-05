@@ -69,7 +69,7 @@ static void derived(weather_current_t *c)
         c->dew=243.04f*gamma/(17.625f-gamma);
     }
     float t=c->temp*1.8f+32,r=c->humidity;
-    if(!isfinite(c->heat_index)&&isfinite(t)&&isfinite(r)){
+    if(!isfinite(c->heat_index)&&isfinite(t)&&isfinite(r)&&t>=80){
         float h=0.5f*(t+61+(t-68)*1.2f+r*0.094f);
         if((h+t)*0.5f>=80){
             h=-42.379f+2.04901523f*t+10.14333127f*r-0.22475541f*t*r-0.00683783f*t*t-0.05481717f*r*r+0.00122874f*t*t*r+0.00085282f*t*r*r-0.00000199f*t*t*r*r;

@@ -11,6 +11,7 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_sntp.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/event_groups.h"
 #include "settings.h"
@@ -75,6 +76,36 @@ static void stop_config_ap(void)
     ESP_LOGI(TAG, "Wi-Fi connected; setup access point stopped");
 }
 
+/*
+ * Every station connect attempt scans off-channel and interrupts clients of
+ * the setup access point. While that AP is up, space the attempts out so a
+ * phone can stay connected long enough to correct the Wi-Fi settings.
+ */
+#define SETUP_AP_RECONNECT_US (15LL * 1000000)
+static esp_timer_handle_t s_reconnect_timer;
+
+static void reconnect_timer_cb(void *arg)
+{
+    (void)arg;
+    if (!s_connected) esp_wifi_connect();
+}
+
+static void reconnect_station(void)
+{
+    if (s_config_ap_active) {
+        if (!s_reconnect_timer) {
+            const esp_timer_create_args_t args = {.callback = reconnect_timer_cb, .name = "wifi_retry"};
+            if (esp_timer_create(&args, &s_reconnect_timer) != ESP_OK) s_reconnect_timer = NULL;
+        }
+        if (s_reconnect_timer) {
+            /* Already armed: ESP_ERR_INVALID_STATE keeps the pending attempt. */
+            esp_timer_start_once(s_reconnect_timer, SETUP_AP_RECONNECT_US);
+            return;
+        }
+    }
+    esp_wifi_connect();
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     const panel_settings_t *settings = settings_get();
@@ -95,7 +126,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         }
         if (settings->wifi_ssid[0] != '\0') {
             ESP_LOGW(TAG, "Wi-Fi disconnected; reconnecting");
-            esp_wifi_connect();
+            reconnect_station();
         }
         return;
     }

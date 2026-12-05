@@ -7,7 +7,7 @@ Open the panel's network address in a browser. Settings are grouped into six tab
 - **Home Assistant:** MQTT connection, discovery, and entity mappings.
 - **Weather:** direct Ambient/WU station, API keys, forecast source, units and polling.
 - **Sensors:** VEML7700 ambient light and Gravity C4001 presence settings.
-- **System:** administrator password, firmware updater, reboot, and configuration reset.
+- **System:** administrator password (required before the first save), firmware updater, reboot, and configuration reset.
 
 Edits remain in the form when switching tabs. **Save & restart** saves all tabs together and restarts the panel. The save bar indicates unsaved changes; **Discard changes** restores the values loaded when the page opened. Leaving the page with unsaved edits triggers the browser's warning. Password fields remain blank on load; leaving them blank keeps the existing passwords.
 

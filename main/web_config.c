@@ -391,10 +391,15 @@ static esp_err_t root_handler(httpd_req_t *req)
     snprintf(buf, sizeof(buf), "<nav id='settings-tabs' class='tabs' role='tablist' aria-label='Settings sections' hidden></nav><div id='save-notice' class='notice' role='status' aria-live='polite' hidden></div>"
              "<form id='settings-form' method='post' action='/save'><input type='hidden' name='csrf' value='%s'><div id='settings-grid' class='grid'>", web_security_token());
     ESP_ERROR_CHECK_WITHOUT_ABORT(send_chunk(req, buf));
-    ESP_ERROR_CHECK_WITHOUT_ABORT(send_chunk(req,
+    bool has_password = settings_get()->admin_password[0] != '\0';
+    snprintf(buf, sizeof(buf),
         "<section class='card' data-tab='system'><h2>Administrator access</h2>"
-        "<label>New administrator password</label><input name='admin_password' type='password' minlength='8' maxlength='64' autocomplete='new-password' placeholder='Leave blank to keep current password'>"
-        "<div class='hint'>Required for firmware uploads. Once set, sign in as <b>admin</b> to access settings and updates. Use 8&ndash;64 printable ASCII characters. Use this HTTP interface only on your trusted local network.</div></section>"));
+        "<label>New administrator password</label><input name='admin_password' type='password' minlength='8' maxlength='64' autocomplete='new-password' placeholder='%s'%s>"
+        "<div class='hint'>%sSign in as <b>admin</b> to access settings and updates. Use 8&ndash;64 printable ASCII characters. Use this HTTP interface only on your trusted local network.</div></section>",
+        has_password ? "Leave blank to keep current password" : "Required before settings can be saved",
+        has_password ? "" : " required",
+        has_password ? "" : "<b>No password is set: anyone on this network can open this page.</b> Choose one to save settings. ");
+    ESP_ERROR_CHECK_WITHOUT_ABORT(send_chunk(req, buf));
 
     snprintf(buf, sizeof(buf),
              "<section class='card' data-tab='network'><h2>Wi-Fi &amp; Network</h2>"
@@ -713,6 +718,13 @@ static esp_err_t save_handler(httpd_req_t *req)
             return ESP_OK;
         }
         strlcpy(updated.admin_password, password, sizeof(updated.admin_password));
+    }
+    /* Without a password every page, including this one, is open to the whole
+     * network, so nothing is stored until one has been chosen. */
+    if (!updated.admin_password[0]) {
+        free(body);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Set an administrator password (8-64 characters) before saving settings.");
+        return ESP_OK;
     }
 
     /* One extra byte detects overlong input instead of silently truncating it.

@@ -49,6 +49,8 @@ void ota_update_boot_begin(void)
     ESP_LOGI(TAG, "Testing new firmware before confirming OTA boot");
 }
 
+bool ota_update_boot_pending(void) { return s_pending_verify; }
+
 void ota_update_boot_poll(bool local_services_ready)
 {
     /* Board/UI setup has succeeded and the main loop must remain alive.

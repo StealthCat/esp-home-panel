@@ -10,6 +10,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
 #include "mqtt_client.h"
 #include "settings.h"
 #include "sensors.h"
@@ -654,21 +655,38 @@ static void log_rx_event(esp_mqtt_event_handle_t event)
 static void publish_targeted_json(const char *topic, const char *entity_id, const char *json);
 
 /*
- * Auto (lux hold) state lives only in RAM, so the panel always boots with
- * Auto off. A Home Assistant hold started before a reboot would keep running
- * while the panel shows it as off; cancel it once, on the first connection.
+ * Auto (lux hold) runs as a script in Home Assistant, while the panel only
+ * remembers what it last asked for (in RAM: Auto is off after a reboot). The
+ * two drift apart when the panel reboots, when Home Assistant restarts and
+ * loses its running holds, or when a command is dropped while disconnected.
+ * Send the panel's view again on every broker connection and every Home
+ * Assistant birth message. A repeated command restarts or stops the hold.
  */
-static bool s_light_auto_reset_sent;
+typedef struct { bool enabled; float target_lux; } light_auto_t;
+static light_auto_t s_light_auto[2]; /* [0] Main Lights, [1] Light Strips */
+static portMUX_TYPE s_light_auto_lock = portMUX_INITIALIZER_UNLOCKED;
 
-static void cancel_stale_light_auto(void)
+static void publish_light_auto(bool strip, light_auto_t state)
 {
-    if (s_light_auto_reset_sent) return;
     const panel_settings_t *cfg = settings_get();
     if (!cfg) return;
-    static const char *payload = "{\"event_type\":\"auto\",\"auto\":false,\"target_lux\":0}";
-    if (cfg->ha_tapo_entity[0]) publish_targeted_json(s_topic_cmd_tapo, cfg->ha_tapo_entity, payload);
-    if (cfg->ha_overhead_entity[0]) publish_targeted_json(s_topic_cmd_overhead, cfg->ha_overhead_entity, payload);
-    s_light_auto_reset_sent = true;
+    const char *entity = strip ? cfg->ha_tapo_entity : cfg->ha_overhead_entity;
+    if (!entity[0]) return;
+    char json[120];
+    snprintf(json, sizeof(json),
+             "{\"event_type\":\"auto\",\"auto\":%s,\"target_lux\":%.2f}",
+             state.enabled ? "true" : "false", state.enabled ? (double)state.target_lux : 0.0);
+    publish_targeted_json(strip ? s_topic_cmd_tapo : s_topic_cmd_overhead, entity, json);
+}
+
+static void resync_light_auto(void)
+{
+    for (int strip = 0; strip < 2; ++strip) {
+        portENTER_CRITICAL(&s_light_auto_lock);
+        light_auto_t state = s_light_auto[strip];
+        portEXIT_CRITICAL(&s_light_auto_lock);
+        publish_light_auto(strip != 0, state);
+    }
 }
 
 /* Route one complete message (never a fragment). */
@@ -678,6 +696,7 @@ static void dispatch_data(esp_mqtt_event_handle_t event)
         if (payload_equals(event, "online")) {
             ESP_LOGI(TAG, "Home Assistant MQTT birth received; republishing discovery");
             publish_home_assistant_discovery();
+            resync_light_auto();
             publish_state_request();
         }
     } else if (topic_equals(event, s_topic_refresh_command)) {
@@ -781,7 +800,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 
         mqtt_publish_logged(s_topic_availability, "online", 1, 1);
         publish_home_assistant_discovery();
-        cancel_stale_light_auto();
+        resync_light_auto();
         publish_state_request();
         break;
 
@@ -1016,18 +1035,19 @@ void mqtt_bridge_poll(void)
 
 bool mqtt_bridge_light_auto(bool strip, bool enabled, float lux_target)
 {
-    if (!s_connected || !s_client) return false;
-    if (enabled && (!isfinite(lux_target) || lux_target < 0)) return false;
+    bool online = s_connected && s_client;
+    if (enabled && (!online || !isfinite(lux_target) || lux_target < 0)) return false;
     const panel_settings_t *cfg = settings_get();
     if (!cfg) return false;
     const char *entity = strip ? cfg->ha_tapo_entity : cfg->ha_overhead_entity;
-    const char *topic = strip ? s_topic_cmd_tapo : s_topic_cmd_overhead;
-    if (!entity || !entity[0] || !topic) return false;
-    char json[120];
-    snprintf(json, sizeof(json),
-             "{\"event_type\":\"auto\",\"auto\":%s,\"target_lux\":%.2f}",
-             enabled ? "true" : "false", enabled ? (double)lux_target : 0.0);
-    publish_targeted_json(topic, entity, json);
+    if (enabled && !entity[0]) return false;
+    /* Switching off is remembered even while offline and sent on reconnect. */
+    light_auto_t state = {enabled, enabled ? lux_target : 0};
+    portENTER_CRITICAL(&s_light_auto_lock);
+    s_light_auto[strip ? 1 : 0] = state;
+    portEXIT_CRITICAL(&s_light_auto_lock);
+    if (!online || !entity[0]) return false;
+    publish_light_auto(strip, state);
     return true;
 }
 

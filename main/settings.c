@@ -118,7 +118,8 @@ static void load_defaults(panel_settings_t *cfg)
     cfg->brightness_min = 10;
     cfg->brightness_max = 100;
     cfg->weather_enabled = 0;
-    cfg->weather_poll_minutes = 1;
+    /* Weather Underground personal keys allow about 1500 calls a day. */
+    cfg->weather_poll_minutes = 5;
     cfg->theme = default_theme();
     cfg->backlight_percent = CONFIG_PANEL_BACKLIGHT;
 }

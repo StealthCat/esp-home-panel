@@ -126,9 +126,9 @@ curl -fsSL https://raw.githubusercontent.com/StealthCat/esp-home-panel/main/ha.s
 
 The [installer](../ha.sh) enables the standard `packages` directory if needed, installs the bridge and its updater, then runs `ha core check`. A successful check restarts Home Assistant Core once. If the check fails, the installer restores the configuration it changed and exits before restarting.
 
-The updater tracks `home-assistant/esp_home_panel.yaml` on `main`. It checks at startup and every day at **03:07** in Home Assistant’s time zone. When the file changes, the updater backs up the previous copy to `/config/esp_panel_updater/previous-bridge.yaml`, installs the update, and reloads scripts and automations. An unchanged file skips the reload.
+The updater tracks `home-assistant/esp_home_panel.yaml` from the latest published firmware release, so the bridge matches released firmware rather than unreleased work on `main`. It checks at startup and every day at **03:07** in Home Assistant’s time zone. When the file changes, the updater backs up the previous copy to `/config/esp_panel_updater/previous-bridge.yaml`, installs the update, and reloads scripts and automations. An unchanged file skips the reload.
 
-To check immediately, open **Settings → Automations & scenes**, select **ESP Home Panel: update MQTT bridge from main**, and choose **Run actions**. Use the manual installation below for a custom package layout or local bridge edits (including a different `panel_base_topic`), since automatic updates replace the bridge YAML with the upstream copy.
+To check immediately, open **Settings → Automations & scenes**, select **ESP Home Panel: update MQTT bridge from the latest release**, and choose **Run actions**. Use the manual installation below for a custom package layout or local bridge edits (including a different `panel_base_topic`), since automatic updates replace the bridge YAML with the upstream copy.
 
 ### Manual installation
 

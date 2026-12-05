@@ -95,7 +95,7 @@ Connect Home Assistant’s MQTT integration to the same broker as the panel. Ins
 curl -fsSL https://raw.githubusercontent.com/StealthCat/esp-home-panel/main/ha.sh | sh
 ```
 
-The installer checks your configuration and restarts Home Assistant Core once. The bridge then checks `main` at startup and daily at **03:07** (Home Assistant local time). If you use a custom MQTT topic, maintain local edits, or run Home Assistant Container, follow the [manual bridge instructions](home-assistant/README.md#manual-installation).
+The installer checks your configuration and restarts Home Assistant Core once. The bridge then checks the latest release at startup and daily at **03:07** (Home Assistant local time). If you use a custom MQTT topic, maintain local edits, or run Home Assistant Container, follow the [manual bridge instructions](home-assistant/README.md#manual-installation).
 
 In each panel’s settings, select the target entities: `light.*` for lights, `fan.*` or `switch.*` for the fan, and `media_player.*` for Alexa/media.
 
