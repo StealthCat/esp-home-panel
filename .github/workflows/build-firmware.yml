@@ -67,6 +67,8 @@ jobs:
           actual = image[48:80].split(b"\0", 1)[0].decode()
           assert actual == Path("version.txt").read_text().strip(), actual
           PY
+      - name: Test update-server publication with the built image
+        run: python tools/test_publish_firmware.py .pio/build/waveshare-7c-box/firmware.bin
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: esp-home-panel-ota-${{ github.sha }}
