@@ -364,8 +364,14 @@ static void display_timer_cb(lv_timer_t *timer)
     bool light_valid = cfg->ambient_light_enabled && light.available && light.sampled_us > 0 &&
         now >= light.sampled_us &&
         now - light.sampled_us < ((int64_t)cfg->sensor_interval_seconds * 3 + 5) * 1000000;
+    /* Touch-only hours need local time; until the clock is set, -1 keeps the
+     * normal presence/sleep behavior. */
+    int local_minute = -1;
+    time_t wall = time(NULL);
+    struct tm local;
+    if (wall >= 1704067200 && localtime_r(&wall, &local)) local_minute = local.tm_hour * 60 + local.tm_min;
     uint8_t brightness = display_policy_step(&s_display_policy, cfg, now, presence_valid, presence.occupied,
-        light_valid, light.lux, board_7c_has_pwm_backlight());
+        light_valid, light.lux, board_7c_has_pwm_backlight(), local_minute);
     if (brightness == 0) lv_obj_remove_flag(s_wake_shield, LV_OBJ_FLAG_HIDDEN);
     else if (s_last_backlight == 0) {
         lv_indev_t *input = lv_indev_get_next(NULL);

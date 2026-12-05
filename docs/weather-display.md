@@ -12,6 +12,16 @@ keep their existing display behavior. Save settings and allow the panel to resta
 - **Stay awake after touch:** 1–30 minutes, default 2. Any interaction extends
   this period. Presence keeps the display awake. The first touch on a dark
   display only wakes it, including when that touch lands on a light switch.
+- **Touch-only hours:** off by default. Pick a daily window (default 22:00–07:00)
+  and an inactivity timeout (10–255 seconds, default 30). During the window the
+  screen turns off once nobody has touched it for that long, and **only a touch
+  wakes it**: the presence sensor neither keeps it on nor wakes it, so walking
+  past at night leaves it dark. The first touch only wakes the screen. The
+  window may cross midnight; the same start and end time means all day. It
+  follows the panel's POSIX timezone and needs the clock (set over Wi-Fi via
+  NTP); until the clock is set, the normal rules apply. When the window ends,
+  the normal rules take over again, so a screen with presence sleep turned off
+  comes back on at the end time.
 - A disconnected, restarting, or stale radar keeps the display awake. Only the
   backlight switches off: touch, sensors, networking, and OTA continue running.
 - **Automatic brightness:** requires the VEML7700 enabled under Sensors and the

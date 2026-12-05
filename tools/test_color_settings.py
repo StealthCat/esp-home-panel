@@ -52,22 +52,26 @@ static uint32_t stored[6];
 static bool present[6];
 static int commits;
 static uint8_t als_enabled, sensor_interval;
-static uint8_t prs_values[17];
-static bool prs_present[17];
-static const char *prs_keys[]={"prs_enabled","prs_address","prs_max_m","prs_trig_sens","prs_keep_sens","prs_hold_s","sleep_on","sleep_delay","wake_minutes","auto_bright","bright_min","bright_max","weather_on","wx_provider","wx_forecast","wx_units","wx_poll"};
-static int prs_index(const char *key){for(int i=0;i<17;i++)if(!strcmp(key,prs_keys[i]))return i;return -1;}
+static uint8_t prs_values[19];
+static bool prs_present[19];
+static const char *prs_keys[]={"prs_enabled","prs_address","prs_max_m","prs_trig_sens","prs_keep_sens","prs_hold_s","sleep_on","sleep_delay","wake_minutes","auto_bright","bright_min","bright_max","weather_on","wx_provider","wx_forecast","wx_units","wx_poll","quiet_on","quiet_idle"};
+static int prs_index(const char *key){for(int i=0;i<19;i++)if(!strcmp(key,prs_keys[i]))return i;return -1;}
 static char saved_hostname[33], saved_admin_password[65], saved_station[128], saved_forecast[129], saved_app[129], saved_fc_key[129];
 static int nvs_open(const char *s,int m,nvs_handle_t *h) {(void)s;(void)m;*h=1;return 0;}
 static void nvs_close(nvs_handle_t h) {(void)h;}
 static int nvs_get_str(int h,const char *k,char *v,size_t *s) {(void)h;if(!strcmp(k,"wx_station")){strlcpy(v,saved_station,*s);return 0;}if(!strcmp(k,"wx_api")){strlcpy(v,saved_forecast,*s);return 0;}if(!strcmp(k,"wx_app")){strlcpy(v,saved_app,*s);return 0;}if(!strcmp(k,"wx_fc_key")){strlcpy(v,saved_fc_key,*s);return 0;}if(!strcmp(k,"hostname") && saved_hostname[0]) {strlcpy(v,saved_hostname,*s);return 0;}if(!strcmp(k,"admin_pass") && saved_admin_password[0]){strlcpy(v,saved_admin_password,*s);return 0;}return ESP_ERR_NVS_NOT_FOUND;}
 static int nvs_set_str(int h,const char *k,const char *v) {(void)h;if(!strcmp(k,"wx_station"))strlcpy(saved_station,v,sizeof(saved_station));if(!strcmp(k,"wx_api"))strlcpy(saved_forecast,v,sizeof(saved_forecast));if(!strcmp(k,"wx_app"))strlcpy(saved_app,v,sizeof(saved_app));if(!strcmp(k,"wx_fc_key"))strlcpy(saved_fc_key,v,sizeof(saved_fc_key));if(!strcmp(k,"hostname"))strlcpy(saved_hostname,v,sizeof(saved_hostname));if(!strcmp(k,"admin_pass"))strlcpy(saved_admin_password,v,sizeof(saved_admin_password));return 0;}
 static int nvs_get_u8(int h,const char *k,uint8_t *v) {(void)h;int i=prs_index(k);if(i>=0){if(!prs_present[i])return ESP_ERR_NVS_NOT_FOUND;*v=prs_values[i];return 0;}if(!strcmp(k,"als_enabled")){*v=als_enabled;return 0;}if(!strcmp(k,"sensor_interval") && sensor_interval){*v=sensor_interval;return 0;}return ESP_ERR_NVS_NOT_FOUND;}
+static uint16_t quiet_minutes[2];static bool quiet_present[2];
+static int quiet_index(const char *k){return !strcmp(k,"quiet_start")?0:!strcmp(k,"quiet_end")?1:-1;}
+static int nvs_get_u16(int h,const char *k,uint16_t *v){(void)h;int i=quiet_index(k);assert(i>=0);if(!quiet_present[i])return ESP_ERR_NVS_NOT_FOUND;*v=quiet_minutes[i];return 0;}
+static int nvs_set_u16(int h,const char *k,uint16_t v){(void)h;int i=quiet_index(k);assert(i>=0);quiet_present[i]=true;quiet_minutes[i]=v;return 0;}
 static int nvs_set_u8(int h,const char *k,uint8_t v) {(void)h;int i=prs_index(k);if(i>=0){prs_present[i]=true;prs_values[i]=v;return 0;}if(!strcmp(k,"als_enabled"))als_enabled=v;if(!strcmp(k,"sensor_interval"))sensor_interval=v;return 0;}
 static int color_index(const char *k) {assert(strlen(k)==7 && !strncmp(k,"color_",6));int i=k[6]-'0';assert(i>=0&&i<6);return i;}
 static int nvs_get_u32(int h,const char *k,uint32_t *v) {(void)h;int i=color_index(k);if(!present[i])return ESP_ERR_NVS_NOT_FOUND;*v=stored[i];return 0;}
 static int nvs_set_u32(int h,const char *k,uint32_t v) {(void)h;int i=color_index(k);stored[i]=v;present[i]=true;return 0;}
 static int nvs_commit(int h) {(void)h;commits++;return 0;}
-static int nvs_erase_all(int h) {(void)h;saved_station[0]=saved_forecast[0]=saved_app[0]=saved_fc_key[0]=0;memset(present,0,sizeof(present));memset(prs_present,0,sizeof(prs_present));als_enabled=0;sensor_interval=0;saved_hostname[0]=0;saved_admin_password[0]=0;return 0;}
+static int nvs_erase_all(int h) {(void)h;saved_station[0]=saved_forecast[0]=saved_app[0]=saved_fc_key[0]=0;memset(present,0,sizeof(present));memset(prs_present,0,sizeof(prs_present));memset(quiet_present,0,sizeof(quiet_present));als_enabled=0;sensor_interval=0;saved_hostname[0]=0;saved_admin_password[0]=0;return 0;}
 typedef void *httpd_handle_t;
 typedef struct {size_t content_len;const char *body;} httpd_req_t;
 typedef struct {int max_uri_handlers,stack_size;bool lru_purge_enable;} httpd_config_t;
@@ -286,6 +290,27 @@ int main(void) {
         reset_reason=ESP_RST_POWERON;
     }
     puts("Hardware fault and restart-reason notices passed");
+    /* Touch-only hours: defaults, save and reload, validation, page values. */
+    {
+        assert(settings_reset()==ESP_OK && settings_init()==ESP_OK);
+        const panel_settings_t *c=settings_get();
+        assert(!c->quiet_hours_enabled && c->quiet_idle_seconds==30 && c->quiet_start_minute==22*60 && c->quiet_end_minute==7*60);
+        post("quiet_hours_enabled=1&quiet_start=21%3A30&quiet_end=06%3A45&quiet_idle_seconds=45");
+        assert(status==200 && settings_init()==ESP_OK);
+        c=settings_get();
+        assert(c->quiet_hours_enabled==1 && c->quiet_start_minute==21*60+30 && c->quiet_end_minute==6*60+45 && c->quiet_idle_seconds==45);
+        const char *bad_quiet[]={"quiet_start=24%3A00","quiet_end=7%3A00","quiet_end=07%3A60","quiet_start=ab%3Acd",
+            "quiet_start=","quiet_idle_seconds=9","quiet_idle_seconds=256","quiet_hours_enabled=2"};
+        for(unsigned i=0;i<sizeof(bad_quiet)/sizeof(bad_quiet[0]);i++){int before=commits;post(bad_quiet[i]);assert(status==400 && commits==before);}
+        post("theme=1");assert(status==200 && settings_get()->quiet_start_minute==21*60+30); /* older forms keep it */
+        httpd_req_t page={0};response[0]=0;assert(root_handler(&page)==ESP_OK);
+        assert(strstr(response,"name='quiet_start' type='time' required value='21:30'"));
+        assert(strstr(response,"name='quiet_end' type='time' required value='06:45'"));
+        assert(strstr(response,"name='quiet_idle_seconds' type='number' required min='10' max='255' value='45'"));
+        panel_settings_t invalid=*settings_get();invalid.quiet_end_minute=1440;assert(settings_save(&invalid)==ESP_ERR_INVALID_ARG);
+        invalid=*settings_get();invalid.quiet_idle_seconds=5;assert(settings_save(&invalid)==ESP_ERR_INVALID_ARG);
+    }
+    puts("Touch-only hours settings, validation and form checks passed");
 
     puts("Reboot authorization, CSRF and settings preservation checks passed");
     puts("Display/weather defaults, persistence, legacy forms, validation and reset passed");

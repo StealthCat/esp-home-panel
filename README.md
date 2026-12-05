@@ -10,7 +10,7 @@ A themed, 7-inch touchscreen controller for Home Assistant, built with ESP-IDF a
 - **Four themes:** Classic, Soccer, Kittens and Magic, with a configurable title and clock.
 - **Home Assistant over MQTT:** discovery, state synchronization and separate topic namespaces for multiple panels. The included bridge package maps panel commands to your existing entities.
 - **Direct weather:** Ambient Weather or Weather Underground observations, optional Open-Meteo or Weather Underground forecasts, and Now, Outlook and Station views.
-- **Optional sensors:** VEML7700 illuminance and Gravity C4001 SEN0610 occupancy, with MQTT discovery, presence wake and supported-hardware automatic brightness.
+- **Optional sensors:** VEML7700 illuminance and Gravity C4001 SEN0610 occupancy, with MQTT discovery, presence wake and supported-hardware automatic brightness. Optional touch-only hours turn the screen off after 30 s without a touch and wake it only by touch, for example overnight.
 - **Browser administration:** six settings tabs, DHCP hostname/mDNS discovery, restart/reset controls, manual firmware uploads and scheduled HTTPS updates with startup rollback.
 
 This is standalone ESP-IDF firmware, not an ESPHome YAML configuration. Home Assistant performs device actions; the panel does not connect directly to Tapo or Alexa services.
