@@ -50,6 +50,22 @@ size_t log_ring_read(const log_ring_t *ring, char *out, size_t size)
     return count;
 }
 
+size_t log_ring_read_from(const log_ring_t *ring, uint64_t total, uint64_t *cursor,
+                          char *out, size_t size)
+{
+    if (*cursor > total) *cursor = total;
+    uint64_t pending = total - *cursor;
+    if (pending > ring->length) { /* fell behind: the oldest part is gone */
+        pending = ring->length;
+        *cursor = total - pending;
+    }
+    size_t count = pending < size ? (size_t)pending : size;
+    size_t start = (ring->head + LOG_RING_SIZE - (size_t)pending) % LOG_RING_SIZE;
+    for (size_t i = 0; i < count; ++i) out[i] = ring->data[(start + i) % LOG_RING_SIZE];
+    *cursor += count;
+    return count;
+}
+
 #ifndef LOG_BUFFER_HOST_TEST
 #include <stdarg.h>
 #include <stdio.h>
@@ -62,11 +78,14 @@ size_t log_ring_read(const log_ring_t *ring, char *out, size_t size)
 static __NOINIT_ATTR log_ring_t s_ring;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static vprintf_like_t s_console;
+static uint64_t s_total; /* bytes ever stored, counting the history found at boot */
 
 static void append(const char *text, size_t size)
 {
     portENTER_CRITICAL_SAFE(&s_lock);
+    uint32_t head = s_ring.head;
     log_ring_write(&s_ring, text, size);
+    s_total += (s_ring.head + LOG_RING_SIZE - head) % LOG_RING_SIZE;
     portEXIT_CRITICAL_SAFE(&s_lock);
 }
 
@@ -89,6 +108,7 @@ void log_buffer_start(const char *restart_reason)
 {
     if (s_console) return;
     log_ring_open(&s_ring);
+    s_total = s_ring.length;
     char line[96];
     int length = snprintf(line, sizeof(line), "\n===== restart: %s =====\n",
                           restart_reason ? restart_reason : "unknown");
@@ -100,6 +120,14 @@ size_t log_buffer_copy(char *out, size_t size)
 {
     portENTER_CRITICAL_SAFE(&s_lock);
     size_t count = log_ring_read(&s_ring, out, size);
+    portEXIT_CRITICAL_SAFE(&s_lock);
+    return count;
+}
+
+size_t log_buffer_follow(uint64_t *cursor, char *out, size_t size)
+{
+    portENTER_CRITICAL_SAFE(&s_lock);
+    size_t count = log_ring_read_from(&s_ring, s_total, cursor, out, size);
     portEXIT_CRITICAL_SAFE(&s_lock);
     return count;
 }

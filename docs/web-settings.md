@@ -35,3 +35,19 @@ The page starts with a summary (firmware version, uptime, last restart reason, f
 - It is kept in memory across restarts, crashes and watchdog resets, with a `===== restart: … =====` line marking each boot, so the messages leading up to a restart can still be read. A power cycle or brownout clears it.
 - A crash's register dump and backtrace are printed by the boot ROM path and are not captured; the restart reason and the lines before the crash are.
 - The log can contain network names, addresses and entity IDs. It never contains passwords or API keys.
+
+### Live console stream
+
+For following the console as it happens, enable **System → Diagnostics → Live console stream**, then save and restart. The panel then listens on **TCP port 2323**. It is off by default.
+
+```bash
+nc <panel-address> 2323
+```
+
+Enter the administrator password when prompted (most clients show it as you type). The stream first replays the stored device log, then prints each new console line until you close the connection. `telnet <panel-address> 2323` also works.
+
+- The stream is read only: anything typed after the password is ignored.
+- One connection is served at a time; a second waits until the first closes.
+- An administrator password must be set. A wrong password is refused after a two-second delay.
+- The password and the log are sent unencrypted, like the settings page. Use it on a trusted network and switch it off when you have finished troubleshooting.
+- Output is the same text as the serial console, without colour codes. A crash backtrace is not included.

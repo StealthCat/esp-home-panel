@@ -60,6 +60,9 @@ typedef struct {
     /* RGB values for the six Tapo circles, ordered left to right. */
     uint32_t color_presets[PANEL_COLOR_PRESET_COUNT];
 
+    /* Read-only console stream on TCP port 2323, protected by the
+     * administrator password. Off by default. */
+    uint8_t console_stream_enabled;
     uint8_t ambient_light_enabled;
     uint8_t sensor_interval_seconds; /* 1-60 seconds */
     uint8_t presence_enabled;

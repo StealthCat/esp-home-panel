@@ -11,6 +11,7 @@
 #include "esp_timer.h"
 #include "reset_reason.h"
 #include "log_buffer.h"
+#include "console_stream.h"
 
 #include "esp_err.h"
 #include "esp_log.h"
@@ -114,6 +115,7 @@ void app_main(void)
     }
 
     if (web_ready) auto_update_start();
+    if (err == ESP_OK) console_stream_start();
     weather_start();
     bool mqtt_started = false, mqtt_disabled = false;
     int64_t mqtt_retry_us = 0;

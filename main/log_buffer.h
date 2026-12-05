@@ -23,8 +23,15 @@ typedef struct {
 void log_ring_open(log_ring_t *ring);
 void log_ring_write(log_ring_t *ring, const char *text, size_t size);
 size_t log_ring_read(const log_ring_t *ring, char *out, size_t size);
+/* Bytes that follow stream position *cursor, given that `total` bytes have
+ * been written so far. Advances the cursor; skips what was overwritten. */
+size_t log_ring_read_from(const log_ring_t *ring, uint64_t total, uint64_t *cursor,
+                          char *out, size_t size);
 
 /* Start capturing ESP_LOG output. Call once, first thing in app_main. */
 void log_buffer_start(const char *restart_reason);
 /* Copy the log, oldest first; returns the number of bytes written to out. */
 size_t log_buffer_copy(char *out, size_t size);
+/* Follow the log: start with *cursor = 0 to receive the stored history, then
+ * call again for whatever was logged since. */
+size_t log_buffer_follow(uint64_t *cursor, char *out, size_t size);
