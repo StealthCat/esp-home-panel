@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Publish the latest successful main-branch ESP Home Panel build on a Linux web host."""
+"""Publish the latest public ESP Home Panel firmware release on a Linux web host."""
 import argparse
 import fcntl
 import grp
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -14,7 +13,6 @@ import sys
 import tempfile
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from zipfile import BadZipFile, ZipFile
 
 REPO = "StealthCat/esp-home-panel"
 API = f"https://api.github.com/repos/{REPO}"
@@ -29,31 +27,13 @@ class HTTPSRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch(endpoint, accept="application/vnd.github+json", limit=2 * 1024 * 1024):
-    request = Request(API + endpoint, headers={"Accept": accept, "User-Agent": "esp-panel-publisher"})
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    if token:
-        # Artifact downloads redirect to a signed storage URL that needs no GitHub token.
-        request.add_unredirected_header("Authorization", f"Bearer {token}")
+def fetch(url, accept="application/vnd.github+json", limit=2 * 1024 * 1024):
+    request = Request(url, headers={"Accept": accept, "User-Agent": "esp-panel-publisher"})
     with build_opener(HTTPSRedirect()).open(request, timeout=60) as response:
         data = response.read(limit + 1)
     if len(data) > limit:
         raise ValueError("GitHub response exceeded the expected size")
     return data
-
-
-def latest_run():
-    page = 1
-    while True:
-        query = f"branch=main&status=success&per_page=30&page={page}"
-        runs = json.loads(fetch(f"/actions/workflows/build-firmware.yml/runs?{query}"))["workflow_runs"]
-        for run in runs:
-            if (run["event"] in {"push", "workflow_dispatch"}
-                    and run["head_repository"]["full_name"].lower() == REPO.lower()):
-                return run
-        if len(runs) < 30:
-            raise ValueError("No successful main-branch firmware build found")
-        page += 1
 
 
 def version(value):
@@ -76,24 +56,17 @@ def image_version(header):
     return value
 
 
-def download_image(run, expected_version):
-    name = "esp-home-panel-ota-" + run["head_sha"]
-    artifacts = json.loads(fetch(f"/actions/runs/{run['id']}/artifacts?name={name}"))["artifacts"]
-    matches = [a for a in artifacts if a["name"] == name and not a["expired"]]
-    if len(matches) != 1:
-        raise ValueError(f"Expected one unexpired {name} artifact in run {run['id']}")
-    artifact = matches[0]
-    archive = fetch(f"/actions/artifacts/{artifact['id']}/zip", "application/octet-stream",
-                    limit=MAX_IMAGE + 1024 * 1024)
-    if artifact.get("digest") != "sha256:" + hashlib.sha256(archive).hexdigest():
-        raise ValueError("Downloaded ZIP does not match GitHub's SHA-256 digest")
-    with ZipFile(io.BytesIO(archive)) as package:
-        files = package.infolist()
-        if len(files) != 1 or files[0].filename != "firmware.bin" or not 112 <= files[0].file_size <= MAX_IMAGE:
-            raise ValueError("Expected a single OTA-slot-sized firmware.bin in the artifact")
-        image = package.read(files[0])
-    if image_version(image[:112]) != expected_version:
-        raise ValueError("Embedded image version differs from version.txt at the build commit")
+def download_image(metadata, release):
+    assets = [a for a in metadata["assets"] if a["name"] == "firmware.bin" and a["state"] == "uploaded"]
+    if len(assets) != 1:
+        raise ValueError(f"Expected one published firmware.bin for v{release}")
+    asset = assets[0]
+    image = fetch(f"https://github.com/{REPO}/releases/download/v{release}/firmware.bin",
+                  "application/octet-stream", limit=MAX_IMAGE)
+    if len(image) != asset["size"] or asset.get("digest") != "sha256:" + hashlib.sha256(image).hexdigest():
+        raise ValueError("Downloaded firmware differs from the release asset size or SHA-256 digest")
+    if image_version(image[:112]) != release:
+        raise ValueError("Embedded firmware version differs from the release tag")
     return image
 
 
@@ -103,9 +76,11 @@ def publish(destination, uid, gid):
     try:
         # A directory lock serializes cron jobs without placing state files in the web root.
         fcntl.flock(directory, fcntl.LOCK_EX)
-        run = latest_run()
-        release = fetch(f"/contents/version.txt?ref={run['head_sha']}",
-                        "application/vnd.github.raw+json", limit=128).decode("ascii").strip()
+        metadata = json.loads(fetch(f"{API}/releases/latest"))
+        tag = metadata["tag_name"]
+        if metadata["draft"] or metadata["prerelease"] or not tag.startswith("v"):
+            raise ValueError("Expected a public stable vMAJOR.MINOR.PATCH firmware release")
+        release = tag[1:]
         available = version(release)
         try:
             with destination.open("rb") as installed:
@@ -113,9 +88,9 @@ def publish(destination, uid, gid):
         except FileNotFoundError:
             current = None
         if current is not None and version(current) >= available:
-            print(f"Keeping {destination} ({current}); latest successful build is {release}.")
+            print(f"Keeping {destination} ({current}); latest release is {release}.")
             return
-        image = download_image(run, release)
+        image = download_image(metadata, release)
         staging = None
         try:
             with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".esp-panel-", delete=False) as out:
@@ -130,7 +105,7 @@ def publish(destination, uid, gid):
         finally:
             if staging is not None:
                 staging.unlink(missing_ok=True)
-        print(f"Published {release} from Actions run {run['id']} to {destination} (www-data:www-data, 0644).")
+        print(f"Published {release} to {destination} (www-data:www-data, 0644).")
     finally:
         os.close(directory)
 
@@ -142,9 +117,8 @@ def main():
     try:
         publish(args.destination, pwd.getpwnam("www-data").pw_uid, grp.getgrnam("www-data").gr_gid)
     except HTTPError as exc:
-        hint = " Check GH_TOKEN and its repository permissions." if exc.code in (401, 403, 404) else ""
-        sys.exit(f"GitHub returned HTTP {exc.code}.{hint}")
-    except (OSError, URLError, ValueError, BadZipFile, KeyError) as exc:
+        sys.exit(f"GitHub returned HTTP {exc.code} while checking the public firmware release.")
+    except (OSError, URLError, ValueError, KeyError) as exc:
         sys.exit(f"Firmware publication failed: {exc}")
 
 

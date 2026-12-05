@@ -6,8 +6,8 @@
 4. Include `LICENSE`, `THIRD_PARTY_NOTICES.md` and the Outfit OFL notice. Review the exact resolved dependency licenses/notices and artwork provenance before distribution. Retain third-party notices rather than replacing them with the project license.
 5. Publish the corresponding source for the exact firmware build, including build scripts, canonical PNG inputs, generated font source and dependency/version information. Keep the resolved component lockfile and tool versions with the release build so it can be reproduced. Do not ship credentials or local NVS/settings dumps.
 6. Label an OTA attachment as an **application image for ESP32-S3**, and state the supported boards and initial USB-flash requirement. Do not present the OTA image as a full-flash image. Include migration notes and the matching Home Assistant bridge package.
-7. Tag the verified commit and publish release notes describing changes, installation, known limitations and the corresponding source location.
+7. The production workflow tags the exact build commit and publishes the application as `firmware.bin` on a public `vMAJOR.MINOR.PATCH` release after the firmware and browser jobs pass on `main`. Published versions are retained on reruns. Record hardware validation and installation or migration details in the release notes.
 
 Documentation and host-rendered screenshots alone do not certify hardware behavior or complete a release. Repository visibility, tags and published releases are separate actions.
 
-Follow the [firmware version rules](../AGENTS.md). After hardware verification, publish the production application image to the stable HTTPS endpoint configured on your panels. See [automatic updates](firmware-updates.md#automatic-updates) for hosting requirements.
+Follow the [firmware version rules](../AGENTS.md). The web-server publisher mirrors the latest stable release to the HTTPS endpoint configured on your panels. See [automatic updates](firmware-updates.md#automatic-updates) for hosting requirements.

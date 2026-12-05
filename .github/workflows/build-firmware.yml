@@ -68,12 +68,27 @@ jobs:
           actual = image[48:80].split(b"\0", 1)[0].decode()
           assert actual == Path("version.txt").read_text().strip(), actual
           PY
-      - name: Test update-server publication with the built image
+      - name: Test web-server publication with the built firmware
         run: python tools/test_publish_firmware.py .pio/build/waveshare-7c-box/firmware.bin
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: esp-home-panel-ota-${{ github.sha }}
           path: .pio/build/waveshare-7c-box/firmware.bin
+          if-no-files-found: error
+
+      - name: Collect release notices and build versions
+        if: github.ref == 'refs/heads/main'
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-info"
+          cp LICENSE THIRD_PARTY_NOTICES.md assets/fonts/OFL-Outfit.txt home-assistant/esp_home_panel.yaml "$RUNNER_TEMP/release-info/"
+          find . -maxdepth 1 -name 'dependencies.lock*' -type f -exec cp {} "$RUNNER_TEMP/release-info/" \;
+          pio pkg list -e waveshare-7c-box > "$RUNNER_TEMP/release-info/build-packages.txt"
+          tar -C "$RUNNER_TEMP/release-info" -czf "$RUNNER_TEMP/release-info.tar.gz" .
+      - uses: actions/upload-artifact@v7.0.2
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: release-info-${{ github.sha }}
+          path: ${{ runner.temp }}/release-info.tar.gz
           if-no-files-found: error
 
   settings-ui:
@@ -99,3 +114,56 @@ jobs:
         with:
           name: settings-ui-previews
           path: /tmp/panel-settings-check/*.png
+
+  release:
+    needs: [firmware, settings-ui]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: stable-panel-release
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish the verified application image
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(cat version.txt)
+          tag="v$version"
+          current=$(gh api "repos/$GITHUB_REPOSITORY/contents/version.txt?ref=main" -H 'Accept: application/vnd.github.raw+json')
+          if [[ "$version" != "$current" ]]; then
+            echo "A newer version has reached main. Skipping $tag."
+            exit 0
+          fi
+          if gh release view "$tag" --json isDraft --jq '.isDraft' > "$RUNNER_TEMP/draft"; then
+            if [[ $(cat "$RUNNER_TEMP/draft") == false ]]; then
+              gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx firmware.bin
+              echo "$tag already published."
+              exit 0
+            fi
+            target=$(gh release view "$tag" --json targetCommitish --jq '.targetCommitish')
+            [[ "$target" == "$GITHUB_SHA" ]] || { echo "Existing draft targets a different commit"; exit 1; }
+          else
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "ESP Home Panel $tag" \
+              --generate-notes --notes 'ESP32-S3 OTA application for the Waveshare ESP32-S3-Touch-LCD-7C-BOX and supported 7-inch fallback. First installation requires a full USB flash. The firmware and browser tests ran in CI. Hardware validation is separate. See the tagged source for the matching Home Assistant bridge, licenses and installation guide.'
+          fi
+          gh run download "$GITHUB_RUN_ID" -n "esp-home-panel-ota-$GITHUB_SHA" -D "$RUNNER_TEMP/ota"
+          gh run download "$GITHUB_RUN_ID" -n "release-info-$GITHUB_SHA" -D "$RUNNER_TEMP/ota"
+          gh release upload "$tag" "$RUNNER_TEMP/ota/firmware.bin" "$RUNNER_TEMP/ota/release-info.tar.gz" --clobber
+          gh release edit "$tag" --draft=false --latest
+      - name: Verify public download without credentials
+        env:
+          GH_TOKEN: ""
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if python -c 'import os, sys; from pathlib import Path; sys.path.insert(0, "tools"); import publish_firmware as p; p.publish(Path(os.environ["RUNNER_TEMP"]) / "mirror" / "firmware.bin", os.getuid(), os.getgid())'; then exit 0; fi
+            sleep 10
+          done
+          exit 1
