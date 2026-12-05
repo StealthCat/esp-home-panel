@@ -3,9 +3,9 @@ name: Build panel firmware and test OTA
 on:
   push:
     branches: [main, weather]
-    paths: ['main/**', 'home-assistant/**', 'tools/**', 'assets/**', 'boards/**', 'CMakeLists.txt', 'platformio.ini', 'partitions.csv', 'sdkconfig.defaults', '.github/workflows/build-firmware.yml']
+    paths: ['main/**', 'home-assistant/**', 'tools/**', 'assets/**', 'boards/**', 'CMakeLists.txt', 'platformio.ini', 'version.txt', 'partitions.csv', 'sdkconfig.defaults', '.github/workflows/build-firmware.yml']
   pull_request:
-    paths: ['main/**', 'home-assistant/**', 'tools/**', 'assets/**', 'boards/**', 'CMakeLists.txt', 'platformio.ini', 'partitions.csv', 'sdkconfig.defaults', '.github/workflows/build-firmware.yml']
+    paths: ['main/**', 'home-assistant/**', 'tools/**', 'assets/**', 'boards/**', 'CMakeLists.txt', 'platformio.ini', 'version.txt', 'partitions.csv', 'sdkconfig.defaults', '.github/workflows/build-firmware.yml']
   workflow_dispatch:
 
 permissions:
@@ -29,6 +29,14 @@ jobs:
         with:
           path: ~/.platformio
           key: esp32s3-pio-${{ runner.os }}-${{ hashFiles('platformio.ini', 'main/idf_component.yml') }}
+      - name: Require a newer version for firmware changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if ! git diff --quiet "$BASE" HEAD -- main boards assets tools/generate_theme_art.py tools/prepare_sdkconfig.py CMakeLists.txt platformio.ini partitions.csv sdkconfig.defaults version.txt; then
+            python tools/check_version.py "$BASE"
+          fi
       - name: Install build tools
         run: pip install platformio==6.1.18 pillow pyyaml jinja2
       - name: Test settings, network identity and OTA failure handling
@@ -49,6 +57,16 @@ jobs:
           node tools/test_firmware_ui.js
       - name: Build ESP32-S3 firmware
         run: pio run -e waveshare-7c-box
+      - name: Verify version embedded in the OTA image
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          image = Path(".pio/build/waveshare-7c-box/firmware.bin").read_bytes()
+          # ESP image + first segment headers (32 bytes), then app descriptor.
+          assert image[32:36] == bytes.fromhex("3254cdab"), "Missing app descriptor"
+          actual = image[48:80].split(b"\0", 1)[0].decode()
+          assert actual == Path("version.txt").read_text().strip(), actual
+          PY
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: esp-home-panel-ota-${{ github.sha }}

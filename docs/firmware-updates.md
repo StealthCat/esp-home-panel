@@ -89,3 +89,11 @@ Before relying on remote-only updates, test a successful upload on a real panel,
 an interrupted transfer, persistence after reboot, and rollback from a deliberately
 unconfirmed test build. Physical power-loss and bootloader recovery behavior cannot
 be established by host mocks alone.
+
+## Automatic updates
+
+Install a version with automatic updates once, using the existing browser upload on OTA-capable panels. Open **Firmware Update**, enter a stable HTTPS URL pointing directly to the production panel's application `firmware.bin`, and select **Save update URL**. Leave it blank to disable. The URL survives restarts and is cleared by a configuration reset.
+
+Serve the binary with HTTP 200, its Content-Length and a certificate trusted by the ESP-IDF certificate bundle. Use a direct static file endpoint without redirects, an HTML download page or a ZIP wrapper. Publish a completed binary atomically at that URL after verifying the release. A merged USB image and a Wokwi build are unsuitable.
+
+Once connected, the panel reads the image header after boot or a source change and every two hours thereafter. An offline panel checks when connectivity returns. A higher numeric version for the same project and chip is written into the inactive slot, verified and booted automatically. The existing startup checks confirm it or trigger rollback. Failed downloads retry on the next interval. The last image rejected by boot rollback is skipped while its invalid partition record is available.

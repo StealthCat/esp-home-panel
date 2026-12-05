@@ -54,6 +54,7 @@ idf_component_register(
         "web_config.c"
         "web_security.c"
         "ota_update.c"
+        "auto_update.c"
         "mqtt_bridge.c"
         "sensors.c"
         "c4001.c"

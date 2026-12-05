@@ -107,6 +107,10 @@ HARNESS = r'''
 static panel_settings_t settings;
 const panel_settings_t *settings_get(void){return &settings;}
 #include "web_security.c"
+#include "version_compare.h"
+#include "auto_update.h"
+void auto_update_read_url(char url[UPDATE_URL_CAP]) { url[0]=0; }
+esp_err_t auto_update_save(httpd_req_t *req) { (void)req; return ESP_OK; }
 #include "ota_update.c"
 const unsigned char firmware_html_start[] asm("_binary_firmware_html_start")="page";
 const unsigned char firmware_html_end[] asm("_binary_firmware_html_end")="";
@@ -123,6 +127,12 @@ static void reset(void){
 }
 static void upload(void){assert(firmware_upload(&request)==ESP_OK);}
 int main(void){
+ assert(panel_version_newer("1.10.0","1.9.9"));
+ assert(!panel_version_newer("1.0.0","1.0.0"));
+ assert(!panel_version_newer("1.0.0","2.0.0"));
+ assert(!panel_version_newer("1.0.65536","1.0.0"));
+ assert(!panel_version_newer("1.00.1","1.0.0"));
+ assert(!panel_version_newer("1.2.3-rc1","1.0.0"));
  web_security_init();assert(strlen(web_security_token())==32);assert(!web_security_check_token("wrong"));
  reset();upload();assert(status==200 && begin_count==1 && end_count==1 && boot_count==1 && reboots==1 && abort_count==0 && written==sizeof(image));
  reset();settings.admin_password[0]=0;assert(web_security_authorize(&request,false));
@@ -145,7 +155,7 @@ int main(void){
  reset();read_chunk=4096;read_failure=-1;upload();assert(status==400 && abort_count==1 && !boot_count);
  reset();read_failure=HTTPD_SOCK_ERR_TIMEOUT;upload();assert(status==400 && !begin_count && read_calls==5);
  reset();read_chunk=4096;read_failure=HTTPD_SOCK_ERR_TIMEOUT;upload();assert(status==400 && abort_count==1 && !boot_count);
- reset();assert(ota_update_register(NULL)==0 && registered==3);
+ reset();assert(ota_update_register(NULL)==0 && registered==4);
  ota_state=ESP_OTA_IMG_PENDING_VERIFY;ota_update_boot_begin();assert(timer_started==1);
  now=29000000;ota_update_boot_poll(true);assert(confirm_count==0);
  now=31000000;ota_update_boot_poll(false);assert(confirm_count==0);

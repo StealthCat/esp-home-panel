@@ -6,6 +6,7 @@
 #include "ui.h"
 #include "web_config.h"
 #include "ota_update.h"
+#include "auto_update.h"
 #include "weather.h"
 #include "esp_timer.h"
 
@@ -55,6 +56,7 @@ void app_main(void)
         }
     }
 
+    if (web_ready) auto_update_start();
     weather_start();
     bool mqtt_started = false, mqtt_disabled = false;
     int64_t mqtt_retry_us = 0;

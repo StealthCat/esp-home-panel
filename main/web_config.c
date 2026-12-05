@@ -998,7 +998,7 @@ esp_err_t web_config_start(void)
 
     web_security_init();
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 8;
+    config.max_uri_handlers = 9;
     config.stack_size = 12288;
     config.lru_purge_enable = true;
 
