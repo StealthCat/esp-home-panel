@@ -12,7 +12,8 @@ int64_t esp_timer_get_time(void) { return fake_now; }
 bool board_7c_has_pwm_backlight(void) { return true; }
 esp_err_t board_7c_set_backlight(uint8_t p) { backlight=p;return ESP_OK; }
 presence_reading_t c4001_reading(void) { return demo_presence; }
-ambient_light_reading_t sensors_ambient_light(void) { return (ambient_light_reading_t){0}; }
+static ambient_light_reading_t demo_light;
+ambient_light_reading_t sensors_ambient_light(void) { return demo_light; }
 bool weather_init(void) { return true; }
 bool weather_copy(weather_snapshot_t *out) { *out=demo_weather;return true; }
 static lv_indev_t *test_input;
@@ -46,7 +47,8 @@ void mqtt_bridge_echo_volume(uint8_t p) {(void)p;echo_commands++;}
 void mqtt_bridge_echo_mute(bool m,uint8_t p) {(void)m;(void)p;echo_commands++;}
 void mqtt_bridge_echo_play_pause(bool p) {last_playing=p;echo_commands++;}
 void mqtt_bridge_echo_track(bool next) {last_next=next;echo_commands++;}
-bool mqtt_bridge_light_auto(bool strip,bool enabled,float lux) {(void)strip;(void)enabled;(void)lux;return false;}
+static int auto_on_calls, auto_off_calls;
+bool mqtt_bridge_light_auto(bool strip,bool enabled,float lux) {(void)strip;(void)lux;if(enabled)auto_on_calls++;else auto_off_calls++;return true;}
 
 static void flush(lv_display_t *d,const lv_area_t *area,uint8_t *pixels) {
     (void)area;(void)pixels;flush_count++;lv_display_flush_ready(d);
@@ -190,6 +192,25 @@ int main(int argc,char **argv) {
         assert(light_level>0 && lv_obj_has_state(s_overhead_switch,LV_STATE_CHECKED));
     }
     light_event_count=0;
+    /* Auto (lux hold) is offered only while the lux sensor reports. */
+    assert(lv_obj_has_flag(s_tapo_auto,LV_OBJ_FLAG_HIDDEN) && lv_obj_has_flag(s_overhead_auto,LV_OBJ_FLAG_HIDDEN));
+    config.ambient_light_enabled=1;config.sensor_interval_seconds=10;
+    demo_light=(ambient_light_reading_t){false,0,fake_now};light_auto_availability_cb(NULL); /* sensor error */
+    assert(lv_obj_has_flag(s_tapo_auto,LV_OBJ_FLAG_HIDDEN));
+    demo_light=(ambient_light_reading_t){true,120.0f,fake_now};light_auto_availability_cb(NULL);
+    assert(!lv_obj_has_flag(s_tapo_auto,LV_OBJ_FLAG_HIDDEN) && !lv_obj_has_flag(s_overhead_auto,LV_OBJ_FLAG_HIDDEN));
+    lv_obj_add_state(s_overhead_auto,LV_STATE_CHECKED);lv_obj_send_event(s_overhead_auto,LV_EVENT_CLICKED,NULL);
+    assert(s_overhead_auto_enabled && auto_on_calls==1);
+    fake_now+=20000000;light_auto_availability_cb(NULL); /* one missed sample: still within 35 s */
+    assert(!lv_obj_has_flag(s_overhead_auto,LV_OBJ_FLAG_HIDDEN) && s_overhead_auto_enabled);
+    fake_now+=20000000;light_auto_availability_cb(NULL); /* stale: hide and stop the hold */
+    assert(lv_obj_has_flag(s_overhead_auto,LV_OBJ_FLAG_HIDDEN) && lv_obj_has_flag(s_tapo_auto,LV_OBJ_FLAG_HIDDEN));
+    assert(!s_overhead_auto_enabled && !lv_obj_has_state(s_overhead_auto,LV_STATE_CHECKED) && auto_off_calls==1);
+    demo_light=(ambient_light_reading_t){true,80.0f,fake_now};light_auto_availability_cb(NULL);
+    assert(!lv_obj_has_flag(s_overhead_auto,LV_OBJ_FLAG_HIDDEN) && !s_overhead_auto_enabled);
+    config.ambient_light_enabled=0;light_auto_availability_cb(NULL); /* sensor disabled in settings */
+    assert(lv_obj_has_flag(s_overhead_auto,LV_OBJ_FLAG_HIDDEN));
+    demo_light=(ambient_light_reading_t){0};
     weather_clock(clock_text,sizeof(clock_text),mktime(&clock_tm));assert(!strcmp(clock_text,"12:05 am"));
     clock_tm.tm_hour=12;weather_clock(clock_text,sizeof(clock_text),mktime(&clock_tm));assert(!strcmp(clock_text,"12:05 pm"));
     clock_tm.tm_hour=19;weather_clock(clock_text,sizeof(clock_text),mktime(&clock_tm));assert(!strcmp(clock_text,"7:05 pm"));

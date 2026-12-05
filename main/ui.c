@@ -397,6 +397,47 @@ static void disable_light_auto(bool strip)
     mqtt_bridge_light_auto(strip, false, 0);
 }
 
+/* True while the VEML7700 is enabled and has produced a recent, valid
+ * reading. The window matches the MQTT lux freshness rule, so one missed
+ * sample does not count as a missing sensor. */
+static bool lux_reading_fresh(ambient_light_reading_t *out)
+{
+    ambient_light_reading_t lux = sensors_ambient_light();
+    const panel_settings_t *cfg = settings_get();
+    int64_t now = esp_timer_get_time();
+    bool fresh = cfg->ambient_light_enabled && lux.available &&
+        lux.sampled_us > 0 && now >= lux.sampled_us &&
+        now - lux.sampled_us <= (int64_t)(cfg->sensor_interval_seconds * 3 + 5) * 1000000 &&
+        isfinite(lux.lux) && lux.lux >= 0;
+    if (out) *out = lux;
+    return fresh;
+}
+
+/* Auto (lux hold) is only offered while the lux sensor works. If it stops
+ * reporting, switch Auto off too, so Home Assistant stops adjusting a light
+ * the panel no longer shows as automatic. */
+static bool s_light_auto_available;
+
+static void light_auto_availability_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    bool available = lux_reading_fresh(NULL);
+    if (available == s_light_auto_available) return;
+    s_light_auto_available = available;
+    lv_obj_t *buttons[] = {s_tapo_auto, s_overhead_auto};
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!buttons[i]) continue;
+        if (available) lv_obj_remove_flag(buttons[i], LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(buttons[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    if (!available) {
+        disable_light_auto(true);
+        disable_light_auto(false);
+    }
+    ESP_LOGI(TAG, "Light Auto %s: lux sensor %s", available ? "shown" : "hidden",
+             available ? "reporting" : "missing or stale");
+}
+
 static void light_auto_cb(lv_event_t *e)
 {
     bool strip = (uintptr_t)lv_event_get_user_data(e) != 0;
@@ -407,13 +448,8 @@ static void light_auto_cb(lv_event_t *e)
         disable_light_auto(strip);
         return;
     }
-    ambient_light_reading_t lux = sensors_ambient_light();
-    const panel_settings_t *cfg = settings_get();
-    int64_t now = esp_timer_get_time();
-    bool fresh = cfg->ambient_light_enabled && lux.available &&
-        lux.sampled_us > 0 && now >= lux.sampled_us &&
-        now - lux.sampled_us <= (int64_t)(cfg->sensor_interval_seconds * 3 + 5) * 1000000 &&
-        isfinite(lux.lux) && lux.lux >= 0;
+    ambient_light_reading_t lux;
+    bool fresh = lux_reading_fresh(&lux);
     if (!fresh || !mqtt_bridge_light_auto(strip, true, lux.lux)) {
         lv_obj_remove_state(button, LV_STATE_CHECKED);
         ESP_LOGW(TAG, "Lux hold needs a fresh VEML7700 measurement and MQTT connection");
@@ -796,6 +832,7 @@ static void create_tapo_card(lv_obj_t *root)
     lv_obj_add_flag(s_tapo_auto, LV_OBJ_FLAG_CHECKABLE);
     lv_obj_set_style_bg_color(s_tapo_auto, c(T->accent), LV_STATE_CHECKED);
     lv_obj_add_event_cb(s_tapo_auto, light_auto_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)1);
+    lv_obj_add_flag(s_tapo_auto, LV_OBJ_FLAG_HIDDEN); /* shown once lux is reporting */
     s_tapo_switch = make_switch(card, 309, 13);
     lv_obj_add_event_cb(s_tapo_switch, switch_tapo_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
@@ -862,6 +899,7 @@ static void create_overhead_card(lv_obj_t *root)
     lv_obj_add_flag(s_overhead_auto, LV_OBJ_FLAG_CHECKABLE);
     lv_obj_set_style_bg_color(s_overhead_auto, c(T->accent), LV_STATE_CHECKED);
     lv_obj_add_event_cb(s_overhead_auto, light_auto_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(s_overhead_auto, LV_OBJ_FLAG_HIDDEN); /* shown once lux is reporting */
     s_overhead_switch = make_switch(card, 309, 13);
     lv_obj_add_event_cb(s_overhead_switch, switch_overhead_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
@@ -1299,6 +1337,7 @@ esp_err_t ui_start(esp_lcd_panel_handle_t panel, esp_lcd_touch_handle_t touch)
     create_display_behavior();
 
     lv_timer_create(pending_state_timer_cb, 20, NULL);
+    lv_timer_create(light_auto_availability_cb, 500, NULL);
     lv_timer_create(clock_timer_cb, 1000, NULL);
     clock_timer_cb(NULL);
 

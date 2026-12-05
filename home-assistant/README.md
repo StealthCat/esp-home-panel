@@ -295,17 +295,21 @@ Home Assistant package starts an independent feedback session for the selected
 with an 8% / 2 lux deadband to limit oscillation. Selecting Auto again, or
 using the power or brightness control manually, stops that light's session.
 
-The sensor must be enabled, working, and publishing. The panel must be
-connected to MQTT; if no fresh lux reading is available, the Auto button
-does not engage. The feedback session terminates after 90 seconds without
+The **Auto** buttons appear only while the VEML7700 is enabled in Settings
+and returning valid readings (a reading within three reporting intervals plus
+five seconds). If the sensor stops reporting, the buttons disappear and any
+active Auto session is switched off, so Home Assistant stops adjusting the
+lights; they reappear once readings resume. The panel must also be connected
+to MQTT for Auto to engage. The feedback session terminates after 90 seconds without
 a matching MQTT message, rather than continuing to drive the light with
 stale data. Enabled Auto state is not restored after device restart.
 
 **Update the installed `home-assistant/esp_home_panel.yaml` package** together
 with firmware, then reload Home Assistant automations and scripts (or restart
 Home Assistant). This feature is implemented in the backend package; it is not
-the panel's local display brightness policy. Adapt the two lux-hold MQTT
-wait trigger topic patterns if you use a non-default MQTT prefix.
+the panel's local display brightness policy. The lux-hold script follows each
+panel's own topics; for a non-default MQTT base topic, set
+`panel_base_topic` as described above.
 
 Since the VEML7700 also sees daylight, stable lux regulation depends on sensor
 placement and lighting conditions. Avoid pointing it directly at the panel
