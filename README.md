@@ -135,6 +135,19 @@ Build locally to get `.pio/build/waveshare-7c-box/firmware.bin`, or extract it f
 
 </details>
 
+### Publish Actions builds on your web server
+
+Run [publish_firmware.py](tools/publish_firmware.py) on the Linux HTTPS host with Python 3.8+ and an account that can set file ownership. It checks successful `main` push and manual builds, compares the build commit's `version.txt` with the version embedded in the file already being served, and downloads only a newer release. On the first run it installs the latest successful build.
+
+```sh
+sudo install -o root -g root -m 0755 tools/publish_firmware.py /usr/local/sbin/publish-esp-panel
+sudo --preserve-env=GH_TOKEN /usr/local/sbin/publish-esp-panel
+```
+
+Set `GH_TOKEN` (or `GITHUB_TOKEN`) for private repositories or if GitHub requests authentication. A fine-grained token needs repository **Actions: read** and **Contents: read**. The script checks the archive digest and embedded image identity, sets ownership to `www-data:www-data` and mode `0644`, and atomically replaces `/var/www/html/firmware/esp-panel/firmware.bin`. An expired or invalid artifact leaves the previous image available.
+
+For an hourly check, add `17 * * * * /usr/local/sbin/publish-esp-panel` to root's crontab and supply any required token in that job's environment. If the HTTPS site's document root is `/var/www/html`, configure the panel with `https://<your-host>/firmware/esp-panel/firmware.bin`.
+
 ## Documentation
 
 | Guide | Contents |
