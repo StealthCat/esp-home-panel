@@ -216,6 +216,8 @@ esp_err_t settings_init(void)
     if (nvs_get_u8(nvs, "prs_hold_s", &value) == ESP_OK && value >= 2 && value <= 120)
         s_settings->presence_hold_seconds = value;
 
+    if (nvs_get_u8(nvs, "console_on", &value) == ESP_OK && value <= 1)
+        s_settings->console_stream_enabled = value;
     if (nvs_get_u8(nvs, "als_enabled", &value) == ESP_OK && value <= 1)
         s_settings->ambient_light_enabled = value;
     if (nvs_get_u8(nvs, "sensor_interval", &value) == ESP_OK && value >= 1 && value <= 60)
@@ -286,6 +288,7 @@ esp_err_t settings_save(const panel_settings_t *settings)
         if (settings->color_presets[i] > 0xFFFFFF) return ESP_ERR_INVALID_ARG;
     }
 
+    if (settings->console_stream_enabled > 1) return ESP_ERR_INVALID_ARG;
     if (settings->ambient_light_enabled > 1 || settings->sensor_interval_seconds < 1 ||
         settings->sensor_interval_seconds > 60) return ESP_ERR_INVALID_ARG;
 
@@ -384,6 +387,8 @@ esp_err_t settings_save(const panel_settings_t *settings)
     err = nvs_set_u8(nvs, "prs_hold_s", clean.presence_hold_seconds);
     if (err != ESP_OK) goto out;
 
+    err = nvs_set_u8(nvs, "console_on", clean.console_stream_enabled);
+    if (err != ESP_OK) goto out;
     err = nvs_set_u8(nvs, "als_enabled", clean.ambient_light_enabled);
     if (err != ESP_OK) goto out;
     err = nvs_set_u8(nvs, "sensor_interval", clean.sensor_interval_seconds);

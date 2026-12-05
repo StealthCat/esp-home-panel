@@ -61,6 +61,7 @@ idf_component_register(
         "sensors.c"
         "c4001.c"
         "log_buffer.c"
+        "console_stream.c"
         "display_policy.c"
         "weather.c"
         "weather_parse.c"

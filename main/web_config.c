@@ -727,10 +727,19 @@ static esp_err_t root_handler(httpd_req_t *req)
         "<section class='card' data-tab='system'><h2>Firmware updates</h2>"
         "<p class='muted'>Install a new firmware version from your browser. Your saved settings stay in place.</p>"
         "<a class='button-link secondary' href='/firmware'>Open firmware updater &rarr;</a>"
-        "<p class='hint'>Set an administrator password before your first upload.</p></section>"
+        "<p class='hint'>Set an administrator password before your first upload.</p></section>"));
+    snprintf(buf, sizeof(buf),
         "<section class='card' data-tab='system'><h2>Diagnostics</h2>"
         "<p class='muted'>Recent device messages and a status summary, for troubleshooting without a serial cable. The log survives restarts but not a power cycle.</p>"
-        "<a class='button-link secondary' href='/api/logs' target='_blank' rel='noopener'>Open device log &rarr;</a></section>"
+        "<a class='button-link secondary' href='/api/logs' target='_blank' rel='noopener'>Open device log &rarr;</a>"
+        "<label>Live console stream</label><select name='console_stream_enabled'>"
+        "<option value='0'%s>Off</option><option value='1'%s>On (TCP port 2323)</option></select>"
+        "<div class='hint'>Follows the console live, read only: run <code>nc %s 2323</code> and enter the administrator password. "
+        "The password and the log cross the network unencrypted, as with this page; leave it off when you are not troubleshooting.</div></section>",
+        cfg->console_stream_enabled ? "" : " selected", cfg->console_stream_enabled ? " selected" : "",
+        network_get_sta_ip() ? network_get_sta_ip() : "panel-address");
+    ESP_ERROR_CHECK_WITHOUT_ABORT(send_chunk(req, buf));
+    ESP_ERROR_CHECK_WITHOUT_ABORT(send_chunk(req,
         "<section class='card full danger-card' data-tab='system'><h2>Restart or reset</h2>"
         "<p class='hint'>Reboot keeps your saved settings. Unsaved edits will be discarded.</p>"
         "<p class='hint'>Reset configuration restores firmware defaults for Wi-Fi, MQTT, display, sensors, and administrator access, and clears the automatic update URL and any uploaded update certificate. The panel will restart.</p>"
@@ -916,6 +925,7 @@ static esp_err_t save_handler(httpd_req_t *req)
         {"brightness_max", &updated.brightness_max, 5, 100},
         {"weather_enabled", &updated.weather_enabled, 0, 1},
 
+        {"console_stream_enabled", &updated.console_stream_enabled, 0, 1},
         {"ambient_light_enabled", &updated.ambient_light_enabled, 0, 1},
         {"sensor_interval_seconds", &updated.sensor_interval_seconds, 1, 60},
         {"presence_enabled", &updated.presence_enabled, 0, 1},

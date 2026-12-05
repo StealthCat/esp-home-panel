@@ -59,10 +59,10 @@ static uint32_t stored[6];
 static bool present[6];
 static int commits;
 static uint8_t als_enabled, sensor_interval;
-static uint8_t prs_values[19];
-static bool prs_present[19];
-static const char *prs_keys[]={"prs_enabled","prs_address","prs_max_m","prs_trig_sens","prs_keep_sens","prs_hold_s","sleep_on","sleep_delay","wake_minutes","auto_bright","bright_min","bright_max","weather_on","wx_provider","wx_forecast","wx_units","wx_poll","quiet_on","quiet_idle"};
-static int prs_index(const char *key){for(int i=0;i<19;i++)if(!strcmp(key,prs_keys[i]))return i;return -1;}
+static uint8_t prs_values[20];
+static bool prs_present[20];
+static const char *prs_keys[]={"prs_enabled","prs_address","prs_max_m","prs_trig_sens","prs_keep_sens","prs_hold_s","sleep_on","sleep_delay","wake_minutes","auto_bright","bright_min","bright_max","weather_on","wx_provider","wx_forecast","wx_units","wx_poll","quiet_on","quiet_idle","console_on"};
+static int prs_index(const char *key){for(int i=0;i<20;i++)if(!strcmp(key,prs_keys[i]))return i;return -1;}
 static char saved_hostname[33], saved_admin_password[65], saved_station[128], saved_forecast[129], saved_app[129], saved_fc_key[129];
 static int nvs_open(const char *s,int m,nvs_handle_t *h) {(void)s;(void)m;*h=1;return 0;}
 static void nvs_close(nvs_handle_t h) {(void)h;}
@@ -168,7 +168,30 @@ int main(void) {
         assert(n==LOG_RING_SIZE && !strstr(all,"c4001") && !strstr(all,"line 0000") && strstr(all,"line 0999 of the device log\n"));
         assert(!strcmp(all+n-28,"line 0999 of the device log\n"));
         char tail[29];assert(log_ring_read(&test_ring,tail,28)==28);tail[28]=0;assert(!strcmp(tail,all+n-28));
+        /* Following: history first, then only what is new; a reader that fell behind skips ahead. */
+        log_ring_t ring={0};log_ring_open(&ring);uint64_t total=0,cursor=0;char part[8];
+        log_ring_write(&ring,"abcdefghij",10);total+=10;
+        assert(log_ring_read_from(&ring,total,&cursor,part,8)==8 && !memcmp(part,"abcdefgh",8));
+        assert(log_ring_read_from(&ring,total,&cursor,part,8)==2 && !memcmp(part,"ij",2));
+        assert(log_ring_read_from(&ring,total,&cursor,part,8)==0);
+        log_ring_write(&ring,"KL",2);total+=2;
+        assert(log_ring_read_from(&ring,total,&cursor,part,8)==2 && !memcmp(part,"KL",2) && cursor==12);
+        for(int i=0;i<LOG_RING_SIZE;i++){log_ring_write(&ring,"x",1);total++;}
+        log_ring_write(&ring,"END",3);total+=3;cursor=12;
+        static char rest[LOG_RING_SIZE];size_t got=log_ring_read_from(&ring,total,&cursor,rest,sizeof(rest));
+        assert(got==LOG_RING_SIZE && cursor==total && !memcmp(rest+got-3,"END",3) && rest[0]=='x');
         response[0]=0;
+    }
+    {   /* Console stream is off by default, saved, validated and offered on the System tab. */
+        assert(!settings_get()->console_stream_enabled);
+        post("console_stream_enabled=1");assert(status==200 && settings_init()==ESP_OK && settings_get()->console_stream_enabled==1);
+        post("theme=1");assert(status==200 && settings_get()->console_stream_enabled==1); /* older forms keep it */
+        httpd_req_t page={0};response[0]=0;assert(root_handler(&page)==ESP_OK);
+        assert(strstr(response,"<option value='1' selected>On (TCP port 2323)</option>") && strstr(response,"nc 192.0.2.1 2323"));
+        post("console_stream_enabled=2");assert(status==400);
+        post("console_stream_enabled=0");assert(status==200 && !settings_get()->console_stream_enabled);
+        assert(settings_reset()==ESP_OK && settings_init()==ESP_OK && !settings_get()->console_stream_enabled);
+        commits=0;reboots=0;response[0]=0;
     }
     uint32_t defaults[6]={0xFF0000,0xFF8000,0xFFFF00,0x00FF00,0x0066FF,0xA020F0};
     assert(!memcmp(settings_get()->color_presets,defaults,sizeof(defaults)));
