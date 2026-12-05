@@ -485,6 +485,8 @@ static void create_display_behavior(void)
     lv_obj_add_flag(s_wake_shield, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(s_wake_shield, wake_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_wake_shield, wake_cb, LV_EVENT_RELEASED, NULL);
-    s_display_policy.brightness = settings_get()->backlight_percent;
+    /* Board init switched the backlight on dimly; ramp up from there. */
+    uint8_t target = settings_get()->backlight_percent;
+    s_display_policy.brightness = target < BOARD_BOOT_BACKLIGHT_MAX ? target : BOARD_BOOT_BACKLIGHT_MAX;
     lv_timer_create(display_timer_cb, 250, NULL);
 }

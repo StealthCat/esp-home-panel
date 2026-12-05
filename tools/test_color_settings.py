@@ -91,6 +91,9 @@ static int httpd_req_recv(httpd_req_t *r,char *d,size_t n) {memcpy(d,r->body,n);
 static int httpd_start(httpd_handle_t *h,const httpd_config_t *c) {(void)c;*h=(void*)1;return 0;}
 static int httpd_register_uri_handler(httpd_handle_t h,const httpd_uri_t *u) {(void)h;(void)u;return 0;}
 static void esp_restart(void) {reboots++;}
+typedef enum {ESP_RST_UNKNOWN,ESP_RST_POWERON,ESP_RST_EXT,ESP_RST_SW,ESP_RST_PANIC,ESP_RST_INT_WDT,ESP_RST_TASK_WDT,ESP_RST_WDT,ESP_RST_DEEPSLEEP,ESP_RST_BROWNOUT,ESP_RST_SDIO,ESP_RST_USB,ESP_RST_JTAG} esp_reset_reason_t;
+static esp_reset_reason_t reset_reason=ESP_RST_POWERON;
+static esp_reset_reason_t esp_reset_reason(void) {return reset_reason;}
 static int64_t esp_timer_get_time(void) {return 10000000;}
 #define pdMS_TO_TICKS(x) (x)
 static void vTaskDelay(int t) {(void)t;}
@@ -112,6 +115,8 @@ bool web_security_authorize(httpd_req_t *r,bool required) {(void)r;(void)require
 const char *web_security_token(void) {return "test-csrf";}
 bool web_security_check_token(const char *t) {return !strcmp(t,"test-csrf");}
 esp_err_t ota_update_register(httpd_handle_t server) {(void)server;return ESP_OK;}
+static const char *board_problem="";
+const char *board_7c_problem(void) {return board_problem;}
 bool network_is_connected(void) {return true;}
 bool network_config_ap_active(void) {return false;}
 void network_identity_get_domain(char *dst, size_t size) {strlcpy(dst,"snoognet.core",size);}
@@ -264,6 +269,24 @@ int main(void) {
         assert(held!=settings_get() && !strcmp(held->timezone,zone) && strcmp(zone,"CET-1CEST"));
     }
     puts("Overlong field, MQTT URI and settings publication checks passed");
+    /* Hardware faults and abnormal restarts are shown at the top of the page. */
+    {
+        httpd_req_t page={0};
+        response[0]=0;assert(root_handler(&page)==ESP_OK);
+        assert(!strstr(response,"Hardware problem") && !strstr(response,"Last restart"));
+        board_problem="The 7C-BOX I2C bus did not answer <ESP_ERR_TIMEOUT>.";reset_reason=ESP_RST_PANIC;
+        response[0]=0;assert(root_handler(&page)==ESP_OK);
+        assert(strstr(response,"Hardware problem:</b> The 7C-BOX I2C bus did not answer &lt;ESP_ERR_TIMEOUT&gt;."));
+        assert(strstr(response,"Last restart: crash (panic)."));
+        board_problem="";reset_reason=ESP_RST_BROWNOUT;
+        response[0]=0;assert(root_handler(&page)==ESP_OK);
+        assert(strstr(response,"Last restart: brownout") && strstr(response,"3.3 V supply dipped"));
+        reset_reason=ESP_RST_SW;response[0]=0;assert(root_handler(&page)==ESP_OK);
+        assert(!strstr(response,"Last restart"));
+        reset_reason=ESP_RST_POWERON;
+    }
+    puts("Hardware fault and restart-reason notices passed");
+
     puts("Reboot authorization, CSRF and settings preservation checks passed");
     puts("Display/weather defaults, persistence, legacy forms, validation and reset passed");
     puts("C4001 settings persistence, legacy forms, invalid NVS and validation checks passed");

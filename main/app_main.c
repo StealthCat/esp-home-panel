@@ -9,6 +9,7 @@
 #include "auto_update.h"
 #include "weather.h"
 #include "esp_timer.h"
+#include "reset_reason.h"
 
 #include "esp_err.h"
 #include "esp_log.h"
@@ -21,6 +22,13 @@ static const char *TAG = "app";
 void app_main(void)
 {
     ota_update_boot_begin();
+    esp_reset_reason_t reset = esp_reset_reason();
+    if (reset == ESP_RST_BROWNOUT || reset == ESP_RST_PANIC || reset == ESP_RST_INT_WDT ||
+        reset == ESP_RST_TASK_WDT || reset == ESP_RST_WDT) {
+        ESP_LOGW(TAG, "Last reset: %s", panel_reset_reason_text(reset));
+    } else {
+        ESP_LOGI(TAG, "Last reset: %s", panel_reset_reason_text(reset));
+    }
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -31,14 +39,24 @@ void app_main(void)
 
     ESP_ERROR_CHECK(settings_init());
 
-    board_7c_handles_t board;
-    ESP_ERROR_CHECK(board_7c_init(&board));
-
     /*
-     * Bring up the UI before networking. This gives immediate visual feedback
-     * even if Wi-Fi or the MQTT broker is unavailable.
+     * A board fault (for example an I2C accessory holding the bus) must not
+     * become a reboot loop: keep Wi-Fi and the web page running so the panel
+     * can still be diagnosed and updated. The settings page shows the fault.
      */
-    ESP_ERROR_CHECK(ui_start(board.panel, board.touch));
+    board_7c_handles_t board;
+    err = board_7c_init(&board);
+    bool display_ok = err == ESP_OK;
+    if (!display_ok) {
+        ESP_LOGE(TAG, "Display hardware unavailable (%s); continuing without the screen",
+                 esp_err_to_name(err));
+    } else {
+        /* Bring up the UI before networking for immediate visual feedback
+         * even if Wi-Fi or the MQTT broker is unavailable. */
+        err = ui_start(board.panel, board.touch);
+        display_ok = err == ESP_OK;
+        if (!display_ok) ESP_LOGE(TAG, "UI startup failed: %s", esp_err_to_name(err));
+    }
 
     err = network_start();
     if (err != ESP_OK) {
@@ -61,7 +79,9 @@ void app_main(void)
     bool mqtt_started = false, mqtt_disabled = false;
     int64_t mqtt_retry_us = 0;
     while (true) {
-        ota_update_boot_poll(web_ready);
+        /* New firmware is confirmed only if the display also came up, so a
+         * build that breaks the board still rolls back. */
+        ota_update_boot_poll(web_ready && display_ok);
         board_7c_service();
         sensors_poll();
         /* Backlight, sleep and wake are driven only by the LVGL display
