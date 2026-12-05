@@ -87,21 +87,17 @@ The settings server uses **HTTP**, including Basic authentication. Keep it on a 
 
 ### 3. Install the Home Assistant bridge
 
-MQTT discovery makes the panel visible, but the bridge package is required to control existing Home Assistant entities.
+Connect Home Assistant’s MQTT integration to the same broker as the panel. Install one bridge per base topic so all your panels can control their configured entities.
 
-1. Configure Home Assistant's MQTT integration to use the same broker.
-2. Copy [`home-assistant/esp_home_panel.yaml`](home-assistant/esp_home_panel.yaml) to `/config/packages/esp_home_panel.yaml`.
-3. If packages are not already enabled, add the following to the existing `homeassistant:` section in `configuration.yaml` (do not create a duplicate section):
+**Home Assistant OS:** Open the **Terminal & SSH** app on your Home Assistant server and run this command for the default `home/7c-panel` topic:
 
-   ```yaml
-   homeassistant:
-     packages: !include_dir_named packages
-   ```
+```sh
+curl -fsSL https://raw.githubusercontent.com/StealthCat/esp-home-panel/main/ha.sh | sh
+```
 
-4. Check the Home Assistant configuration, then restart or reload the affected YAML configuration.
-5. Configure the panel's targets: `light.*` for lights, `fan.*` or `switch.*` for the fan, and `media_player.*` for Alexa/media. Available actions depend on the target integration.
+The installer checks your configuration and restarts Home Assistant Core once. The bridge then checks `main` at startup and daily at **03:07** (Home Assistant local time). If you use a custom MQTT topic, maintain local edits, or run Home Assistant Container, follow the [manual bridge instructions](home-assistant/README.md#manual-installation).
 
-Keep the filename **`esp_home_panel.yaml`**: `!include_dir_named` uses it as the package name. Install only one bridge copy for all panels using the same base topic.
+In each panel’s settings, select the target entities: `light.*` for lights, `fan.*` or `switch.*` for the fan, and `media_player.*` for Alexa/media.
 
 | Setting | Default |
 | --- | --- |
