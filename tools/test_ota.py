@@ -119,7 +119,8 @@ const unsigned char firmware_html_start[] asm("_binary_firmware_html_start")="pa
 const unsigned char firmware_html_end[] asm("_binary_firmware_html_end")="";
 static unsigned char image[9000];
 /* Drive the production pull updater with a fragmented HTTP response. */
-typedef struct {const char *url,*cert_pem; size_t cert_len; void *crt_bundle_attach; int timeout_ms; bool disable_auto_redirect;} esp_http_client_config_t;
+typedef struct {const char *url,*cert_pem; size_t cert_len; void *crt_bundle_attach; int timeout_ms; bool disable_auto_redirect; int buffer_size,buffer_size_tx; const char *user_agent;} esp_http_client_config_t;
+#define ESP_ERR_INVALID_CRC 0x109
 typedef httpd_req_t *esp_http_client_handle_t;
 static int http_status=200;
 static int64_t http_length=sizeof(image);
@@ -141,10 +142,17 @@ bool network_is_connected(void){return true;}
 typedef int nvs_handle_t;
 #define NVS_READONLY 0
 #define NVS_READWRITE 1
-static char stored_url[UPDATE_URL_CAP];
+static char stored_url[UPDATE_URL_CAP],stored_repo[RELEASE_REPO_CAP];
+static int stored_mode=-1; /* -1: key absent, as on panels saved before modes */
 static int nvs_open(const char *ns,int mode,nvs_handle_t *h){assert(!strcmp(ns,"panelcfg"));*h=1;return ESP_OK;}
-static int nvs_get_str(nvs_handle_t h,const char *key,char *s,size_t *n){strlcpy(s,stored_url,*n);return ESP_OK;}
-static int nvs_set_str(nvs_handle_t h,const char *key,const char *s){strlcpy(stored_url,s,sizeof(stored_url));return ESP_OK;}
+static int nvs_get_str(nvs_handle_t h,const char *key,char *s,size_t *n){
+ const char *v=!strcmp(key,"ota_url")?stored_url:!strcmp(key,"ota_repo")?stored_repo:NULL;assert(v);
+ if(!v[0])return 0x1102;strlcpy(s,v,*n);return ESP_OK;}
+static int nvs_set_str(nvs_handle_t h,const char *key,const char *s){
+ char *v=!strcmp(key,"ota_url")?stored_url:!strcmp(key,"ota_repo")?stored_repo:NULL;assert(v);
+ strlcpy(v,s,UPDATE_URL_CAP);return ESP_OK;}
+static int nvs_get_u8(nvs_handle_t h,const char *key,uint8_t *v){assert(!strcmp(key,"ota_mode"));if(stored_mode<0)return 0x1102;*v=(uint8_t)stored_mode;return ESP_OK;}
+static int nvs_set_u8(nvs_handle_t h,const char *key,uint8_t v){assert(!strcmp(key,"ota_mode"));stored_mode=v;return ESP_OK;}
 static int nvs_commit(nvs_handle_t h){return ESP_OK;}
 static void nvs_close(nvs_handle_t h){}
 #define ESP_ERR_NVS_NOT_FOUND 201
@@ -159,6 +167,23 @@ static int nvs_set_blob(nvs_handle_t h,const char *k,const void *p,size_t n){
  assert(n<=sizeof(ca_blob));memcpy(ca_blob,p,n);ca_size=n;return ESP_OK;
 }
 static int nvs_erase_key(nvs_handle_t h,const char *k){ca_size=0;return ESP_OK;}
+/* Release metadata parsing is tested on its own (test_release_info.py). */
+bool release_repo_valid(const char *r){return r && strchr(r,'/') && !strchr(r,' ');}
+bool release_redirect_allowed(const char *u){return !strncmp(u,"https://",8);}
+const char *release_parse_latest(const char *j,size_t n,const char *r,release_info_t *o){(void)j;(void)n;(void)r;(void)o;return "unused";}
+static int esp_http_client_set_header(esp_http_client_handle_t c,const char *k,const char *v){(void)c;(void)k;(void)v;return 0;}
+static int esp_http_client_set_redirection(esp_http_client_handle_t c){(void)c;return 0;}
+static int esp_http_client_get_url(esp_http_client_handle_t c,char *u,int n){(void)c;strlcpy(u,"https://x",n);return 0;}
+static int esp_http_client_flush_response(esp_http_client_handle_t c,int *n){(void)c;(void)n;return 0;}
+static bool esp_http_client_is_complete_data_received(esp_http_client_handle_t c){(void)c;return true;}
+/* A stand-in digest: deterministic and sensitive to every byte. */
+typedef struct {unsigned char h[32];size_t n;} mbedtls_sha256_context;
+static void mbedtls_sha256_init(mbedtls_sha256_context *c){memset(c,0,sizeof(*c));}
+static int mbedtls_sha256_starts(mbedtls_sha256_context *c,int is224){(void)is224;memset(c,0,sizeof(*c));return 0;}
+static int mbedtls_sha256_update(mbedtls_sha256_context *c,const unsigned char *d,size_t n){for(size_t i=0;i<n;i++,c->n++)c->h[c->n%32]=(unsigned char)(c->h[c->n%32]*31+d[i]+1);return 0;}
+static int mbedtls_sha256_finish(mbedtls_sha256_context *c,unsigned char out[32]){memcpy(out,c->h,32);return 0;}
+static void mbedtls_sha256_free(mbedtls_sha256_context *c){(void)c;}
+static void digest_of(const unsigned char *d,size_t n,unsigned char out[32]){mbedtls_sha256_context c;mbedtls_sha256_starts(&c,0);mbedtls_sha256_update(&c,d,n);mbedtls_sha256_finish(&c,out);}
 typedef struct {int unused;} mbedtls_x509_crt;
 static void mbedtls_x509_crt_init(mbedtls_x509_crt *c){}
 static int mbedtls_x509_crt_parse(mbedtls_x509_crt *c,const unsigned char *p,size_t n){return strstr((const char*)p,"fixture")?0:-1;}
@@ -200,9 +225,41 @@ static void test_pull_update(void){
  candidate("3.0.0");{esp_app_desc_t other;memcpy(&other,image+HEADER_BYTES-sizeof(other),sizeof(other));strcpy(other.project_name,"someone_else");memcpy(image+HEADER_BYTES-sizeof(other),&other,sizeof(other));}
  assert(DL()!=ESP_OK && !begin_count && info.state==REMOTE_INCOMPATIBLE && !strcmp(info.project,"someone_else") && !strcmp(info.version,"3.0.0"));
  assert(!strcmp(auto_update_remote_state_name(REMOTE_OLDER),"older") && !strcmp(auto_update_remote_state_name(REMOTE_NOT_CHECKED),"not_checked"));
- reset();const char *url="https://updates.example/panel.bin";request.body=(const unsigned char*)url;request.content_len=strlen(url);
- assert(auto_update_save(&request)==ESP_OK && !strcmp(stored_url,url));
- request.content_len=0;assert(auto_update_save(&request)==ESP_OK && !stored_url[0]);
+ /* GitHub release install: tag version, size and SHA-256 must all match. */
+ {
+  release_info_t rel={.version="2.1.0",.size=sizeof(image)};
+  strlcpy(rel.asset_url,"https://github.com/o/r/releases/download/v2.1.0/firmware.bin",sizeof(rel.asset_url));
+  candidate("2.1.0");digest_of(image,sizeof(image),rel.sha256);request.position=0;
+  info=(auto_update_remote_t){.size=-1};
+  assert(install_image(&request,&target,&info,sizeof(image),&rel)==ESP_OK && boot_count==1 && reboots==1);
+  candidate("2.1.0");rel.sha256[5]^=1;info=(auto_update_remote_t){.size=-1};read_chunk=4096;
+  assert(install_image(&request,&target,&info,sizeof(image),&rel)!=ESP_OK && !boot_count && !end_count && abort_count==1);
+  assert(info.state==REMOTE_ERROR && strstr(info.detail,"SHA-256"));rel.sha256[5]^=1;
+  candidate("2.1.0");info=(auto_update_remote_t){.size=-1};
+  assert(install_image(&request,&target,&info,sizeof(image)-1,&rel)!=ESP_OK && !begin_count && strstr(info.detail,"size"));
+  candidate("2.2.0");info=(auto_update_remote_t){.size=-1};
+  assert(install_image(&request,&target,&info,sizeof(image),&rel)!=ESP_OK && !begin_count && strstr(info.detail,"v2.1.0"));
+  candidate("1.0.0");strlcpy(rel.version,"1.0.0",sizeof(rel.version));info=(auto_update_remote_t){.size=-1};
+  assert(install_image(&request,&target,&info,sizeof(image),&rel)==ESP_OK && !begin_count && info.state==REMOTE_OLDER);
+ }
+ /* Update source: legacy URL-only panels, URL, GitHub (default or fork) and off. */
+ auto_update_source_t src;
+ reset();stored_url[0]=stored_repo[0]=0;stored_mode=-1;
+ auto_update_read_source(&src);assert(src.mode==UPDATE_SOURCE_OFF && !strcmp(src.repo,PANEL_RELEASE_REPO_DEFAULT));
+ strlcpy(stored_url,"https://legacy.example/fw.bin",sizeof(stored_url));
+ auto_update_read_source(&src);assert(src.mode==UPDATE_SOURCE_URL && !strcmp(src.url,stored_url));
+ const char *url="https://updates.example/panel.bin";request.body=(const unsigned char*)url;request.content_len=strlen(url);
+ assert(auto_update_save(&request)==ESP_OK && !strcmp(stored_url,url) && stored_mode==UPDATE_SOURCE_URL);
+ const char *gh="github";reset();request.body=(const unsigned char*)gh;request.content_len=strlen(gh);
+ assert(auto_update_save(&request)==ESP_OK && stored_mode==UPDATE_SOURCE_GITHUB && !strcmp(stored_repo,PANEL_RELEASE_REPO_DEFAULT));
+ assert(!strcmp(stored_url,url)); /* switching sources keeps the saved URL */
+ auto_update_read_source(&src);assert(src.mode==UPDATE_SOURCE_GITHUB && !strcmp(auto_update_source_name(src.mode),"github"));
+ const char *fork="github:someone/esp-home-panel";reset();request.body=(const unsigned char*)fork;request.content_len=strlen(fork);
+ assert(auto_update_save(&request)==ESP_OK && !strcmp(stored_repo,"someone/esp-home-panel"));
+ const char *badrepo="github:not a repo";reset();request.body=(const unsigned char*)badrepo;request.content_len=strlen(badrepo);
+ assert(auto_update_save(&request)==ESP_FAIL && status==400 && !strcmp(stored_repo,"someone/esp-home-panel"));
+ reset();request.content_len=0;assert(auto_update_save(&request)==ESP_OK && stored_mode==UPDATE_SOURCE_OFF);
+ auto_update_read_source(&src);assert(src.mode==UPDATE_SOURCE_OFF && !strcmp(src.url,url) && !strcmp(src.repo,"someone/esp-home-panel"));
  assert(!valid_url("http://updates.example/panel.bin"));
  const char *pem="-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n";
  request.body=(const unsigned char*)pem;request.position=0;request.content_len=strlen(pem);
@@ -285,7 +342,7 @@ def main():
         (tmp/'stubs.h').write_text(STUBS)
         for name in ('esp_err.h','esp_http_server.h','esp_random.h','mbedtls/base64.h',
                      'cJSON.h','esp_app_desc.h','esp_app_format.h','esp_log.h','esp_ota_ops.h',
-                     'esp_system.h','esp_timer.h','esp_crt_bundle.h','esp_http_client.h','nvs.h','mbedtls/x509_crt.h','freertos/FreeRTOS.h','freertos/task.h'):
+                     'esp_system.h','esp_timer.h','esp_crt_bundle.h','esp_http_client.h','nvs.h','mbedtls/x509_crt.h','mbedtls/sha256.h','freertos/FreeRTOS.h','freertos/task.h'):
             path=tmp/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('#include "stubs.h"\n')
         (tmp/'test.c').write_text(HARNESS)
         subprocess.run([os.environ.get('CC','cc'),'-std=gnu11','-Wall','-Wextra',

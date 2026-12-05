@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include "nvs.h"
 #include "mbedtls/x509_crt.h"
+#include "mbedtls/sha256.h"
 
 #define CA_PEM_MAX 4096
 
@@ -73,14 +74,30 @@ static void describe_image(auto_update_remote_t *info, const esp_app_desc_t *app
     memcpy(info->build, app->app_elf_sha256, sizeof(info->build));
 }
 
-void auto_update_read_url(char url[UPDATE_URL_CAP])
+void auto_update_read_source(auto_update_source_t *out)
 {
+    memset(out, 0, sizeof(*out));
+    strlcpy(out->repo, PANEL_RELEASE_REPO_DEFAULT, sizeof(out->repo));
     nvs_handle_t nvs;
-    url[0] = 0;
     if (nvs_open("panelcfg", NVS_READONLY, &nvs) != ESP_OK) return;
-    size_t size = UPDATE_URL_CAP;
-    if (nvs_get_str(nvs, "ota_url", url, &size) != ESP_OK) url[0] = 0;
+    size_t size = sizeof(out->url);
+    if (nvs_get_str(nvs, "ota_url", out->url, &size) != ESP_OK) out->url[0] = 0;
+    char repo[RELEASE_REPO_CAP];
+    size = sizeof(repo);
+    if (nvs_get_str(nvs, "ota_repo", repo, &size) == ESP_OK && release_repo_valid(repo))
+        strlcpy(out->repo, repo, sizeof(out->repo));
+    uint8_t mode;
+    if (nvs_get_u8(nvs, "ota_mode", &mode) == ESP_OK && mode <= UPDATE_SOURCE_GITHUB)
+        out->mode = (update_source_mode_t)mode;
+    else
+        out->mode = out->url[0] ? UPDATE_SOURCE_URL : UPDATE_SOURCE_OFF; /* saved before modes */
+    if (out->mode == UPDATE_SOURCE_URL && !out->url[0]) out->mode = UPDATE_SOURCE_OFF;
     nvs_close(nvs);
+}
+
+const char *auto_update_source_name(update_source_mode_t mode)
+{
+    return mode == UPDATE_SOURCE_GITHUB ? "github" : mode == UPDATE_SOURCE_URL ? "url" : "off";
 }
 
 static bool valid_url(const char *url)
@@ -230,33 +247,59 @@ esp_err_t auto_update_save_ca(httpd_req_t *req)
     return httpd_resp_sendstr(req, "Saved");
 }
 
+/*
+ * POST /firmware/source body:
+ *   ""                     automatic updates off (saved URL and repository kept)
+ *   "github" | "github:owner/name"   latest GitHub release (default: this project)
+ *   "https://…"            a direct firmware.bin URL (as before)
+ */
 esp_err_t auto_update_save(httpd_req_t *req)
 {
     if (!authorize_change(req)) return ESP_FAIL;
-    char url[UPDATE_URL_CAP];
-    if (req->content_len >= sizeof(url))
+    char body[UPDATE_URL_CAP];
+    if (req->content_len >= sizeof(body))
         return save_error(req, "400 Bad Request", "Update URL is too long.");
     size_t received = 0;
     while (received < req->content_len) {
-        int n = httpd_req_recv(req, url + received, req->content_len - received);
-        if (n <= 0) return save_error(req, "400 Bad Request", "Incomplete URL.");
+        int n = httpd_req_recv(req, body + received, req->content_len - received);
+        if (n <= 0) return save_error(req, "400 Bad Request", "Incomplete request.");
         received += n;
     }
-    url[received] = 0;
-    if (strlen(url) != received || !valid_url(url))
+    body[received] = 0;
+    if (strlen(body) != received)
         return save_error(req, "400 Bad Request", "Enter a direct HTTPS application image URL or leave it blank.");
+
+    update_source_mode_t mode = UPDATE_SOURCE_OFF;
+    const char *repo = NULL, *url = NULL;
+    if (!strcmp(body, "github")) {
+        mode = UPDATE_SOURCE_GITHUB;
+        repo = PANEL_RELEASE_REPO_DEFAULT;
+    } else if (!strncmp(body, "github:", 7)) {
+        mode = UPDATE_SOURCE_GITHUB;
+        repo = body + 7;
+        if (!release_repo_valid(repo))
+            return save_error(req, "400 Bad Request", "Enter the GitHub repository as owner/name.");
+    } else if (body[0]) {
+        if (!valid_url(body))
+            return save_error(req, "400 Bad Request", "Enter a direct HTTPS application image URL or leave it blank.");
+        mode = UPDATE_SOURCE_URL;
+        url = body;
+    }
+
     if (!ota_update_acquire())
         return save_error(req, "409 Conflict", "An update is in progress. Try again shortly.");
     nvs_handle_t nvs;
     esp_err_t err = nvs_open("panelcfg", NVS_READWRITE, &nvs);
     if (err == ESP_OK) {
-        err = nvs_set_str(nvs, "ota_url", url);
+        if (url) err = nvs_set_str(nvs, "ota_url", url);
+        if (err == ESP_OK && repo) err = nvs_set_str(nvs, "ota_repo", repo);
+        if (err == ESP_OK) err = nvs_set_u8(nvs, "ota_mode", (uint8_t)mode);
         if (err == ESP_OK) err = nvs_commit(nvs);
         nvs_close(nvs);
     }
     if (err == ESP_OK) atomic_fetch_add(&source_revision, 1);
     ota_update_release();
-    if (err != ESP_OK) return save_error(req, "500 Internal Server Error", "Could not save update URL.");
+    if (err != ESP_OK) return save_error(req, "500 Internal Server Error", "Could not save the update source.");
     return httpd_resp_sendstr(req, "Saved");
 }
 
@@ -268,26 +311,33 @@ static bool rejected_build(const esp_app_desc_t *candidate)
            memcmp(failed.app_elf_sha256, candidate->app_elf_sha256, sizeof(failed.app_elf_sha256)) == 0;
 }
 
-static esp_err_t download(esp_http_client_handle_t client, const esp_partition_t *slot,
-                          auto_update_remote_t *info)
+/*
+ * Read the image header from an open 200 response of "length" bytes, decide,
+ * and install when newer. For a GitHub release, "release" also requires the
+ * embedded version to match the tag and the whole file to match the size and
+ * SHA-256 digest GitHub published, checked before the new slot is selected.
+ */
+static esp_err_t install_image(esp_http_client_handle_t client, const esp_partition_t *slot,
+                               auto_update_remote_t *info, int64_t length,
+                               const release_info_t *release)
 {
-    int64_t length = esp_http_client_fetch_headers(client);
-    info->http_status = esp_http_client_get_status_code(client);
-    info->size = length;
-    if (info->http_status != 200) {
-        info->state = REMOTE_ERROR;
-        snprintf(info->detail, sizeof(info->detail), "Server returned HTTP %d", info->http_status);
-        return ESP_FAIL;
-    }
     if (length < (int64_t)HEADER_BYTES || length > slot->size) {
         info->state = REMOTE_ERROR;
         snprintf(info->detail, sizeof(info->detail), length > slot->size ?
                  "Image is larger than the update slot" : "Missing or invalid Content-Length");
         return ESP_FAIL;
     }
+    if (release && length != release->size) {
+        info->state = REMOTE_ERROR;
+        snprintf(info->detail, sizeof(info->detail), "Download size differs from the release asset");
+        return ESP_FAIL;
+    }
 
     unsigned char *buf = malloc(4096);
     if (!buf) return ESP_ERR_NO_MEM;
+    mbedtls_sha256_context sha;
+    mbedtls_sha256_init(&sha);
+    if (release) (void)mbedtls_sha256_starts(&sha, 0);
     size_t count = 0;
     esp_ota_handle_t handle;
     esp_err_t err = ESP_FAIL;
@@ -306,6 +356,12 @@ static esp_err_t download(esp_http_client_handle_t client, const esp_partition_t
     if (!ota_image_compatible(buf)) {
         info->state = REMOTE_INCOMPATIBLE;
         snprintf(info->detail, sizeof(info->detail), "Not an ESP32-S3 image for this panel");
+        goto done;
+    }
+    if (release && strcmp(candidate.version, release->version)) {
+        info->state = REMOTE_ERROR;
+        snprintf(info->detail, sizeof(info->detail), "Release v%.12s contains firmware %.12s",
+                 release->version, candidate.version);
         goto done;
     }
     const char *installed = esp_app_get_description()->version;
@@ -331,6 +387,7 @@ static esp_err_t download(esp_http_client_handle_t client, const esp_partition_t
     publish_remote(info);
     err = esp_ota_begin(slot, (size_t)length, &handle);
     if (err != ESP_OK) goto install_failed;
+    if (release) (void)mbedtls_sha256_update(&sha, buf, count);
     err = esp_ota_write(handle, buf, count);
     int64_t deadline = esp_timer_get_time() + 10LL * 60 * 1000000;
     while (err == ESP_OK && count < (size_t)length) {
@@ -340,8 +397,20 @@ static esp_err_t download(esp_http_client_handle_t client, const esp_partition_t
             err = ESP_FAIL;
             break;
         }
+        if (release) (void)mbedtls_sha256_update(&sha, buf, n);
         err = esp_ota_write(handle, buf, n);
         count += n;
+    }
+    if (err == ESP_OK && release) {
+        unsigned char digest[32];
+        (void)mbedtls_sha256_finish(&sha, digest);
+        if (memcmp(digest, release->sha256, sizeof(digest))) {
+            esp_ota_abort(handle);
+            info->state = REMOTE_ERROR;
+            snprintf(info->detail, sizeof(info->detail), "Download does not match the release SHA-256");
+            err = ESP_ERR_INVALID_CRC;
+            goto done;
+        }
     }
     if (err != ESP_OK) {
         esp_ota_abort(handle);
@@ -359,37 +428,36 @@ install_failed:
     snprintf(info->detail, sizeof(info->detail), "Install of %s failed: %s",
              candidate.version, esp_err_to_name(err));
 done:
+    mbedtls_sha256_free(&sha);
     free(buf);
     return err;
 }
 
-static void check_source(unsigned revision)
+/* Direct HTTPS URL: the image header itself says what the server offers. */
+static esp_err_t download(esp_http_client_handle_t client, const esp_partition_t *slot,
+                          auto_update_remote_t *info)
 {
-    auto_update_remote_t info = {.size = -1, .revision = revision};
-    char url[UPDATE_URL_CAP];
-    auto_update_read_url(url);
-    if (!url[0]) {
-        info.state = REMOTE_DISABLED;
-        info.checked_us = esp_timer_get_time();
-        publish_remote(&info);
-        return;
+    int64_t length = esp_http_client_fetch_headers(client);
+    info->http_status = esp_http_client_get_status_code(client);
+    info->size = length;
+    if (info->http_status != 200) {
+        info->state = REMOTE_ERROR;
+        snprintf(info->detail, sizeof(info->detail), "Server returned HTTP %d", info->http_status);
+        return ESP_FAIL;
     }
-    const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    esp_err_t err = ESP_OK;
+    return install_image(client, slot, info, length, NULL);
+}
+
+static void check_url(const char *url, const esp_partition_t *slot, auto_update_remote_t *info)
+{
     char *pem = NULL;
     size_t pem_size = 0;
-    if (!running || !slot || slot->address == running->address) {
-        info.state = REMOTE_ERROR;
-        snprintf(info.detail, sizeof(info.detail), "No inactive OTA slot");
-        goto out;
-    }
-    err = read_ca(&pem, &pem_size);
+    esp_err_t err = read_ca(&pem, &pem_size);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Could not load update certificate: %s", esp_err_to_name(err));
-        info.state = REMOTE_ERROR;
-        snprintf(info.detail, sizeof(info.detail), "Could not load the uploaded CA certificate");
-        goto out;
+        info->state = REMOTE_ERROR;
+        snprintf(info->detail, sizeof(info->detail), "Could not load the uploaded CA certificate");
+        return;
     }
     esp_http_client_config_t config = {
         .url = url, .cert_pem = pem, .cert_len = pem_size,
@@ -399,23 +467,196 @@ static void check_source(unsigned revision)
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (client) {
         err = esp_http_client_open(client, 0);
-        if (err == ESP_OK) err = download(client, slot, &info);
+        if (err == ESP_OK) err = download(client, slot, info);
         else {
-            info.state = REMOTE_ERROR;
-            snprintf(info.detail, sizeof(info.detail), "Could not connect over HTTPS: %s", esp_err_to_name(err));
+            info->state = REMOTE_ERROR;
+            snprintf(info->detail, sizeof(info->detail), "Could not connect over HTTPS: %s", esp_err_to_name(err));
         }
         esp_http_client_cleanup(client);
     } else {
         err = ESP_ERR_NO_MEM;
-        info.state = REMOTE_ERROR;
-        snprintf(info.detail, sizeof(info.detail), "Not enough memory for HTTPS");
+        info->state = REMOTE_ERROR;
+        snprintf(info->detail, sizeof(info->detail), "Not enough memory for HTTPS");
     }
-    if (err != ESP_OK) ESP_LOGW(TAG, "Update check failed: %s", esp_err_to_name(err));
-out:
     free(pem);
-    if (err != ESP_OK && info.state == REMOTE_NOT_CHECKED) { /* no specific reason recorded */
+    if (err != ESP_OK) ESP_LOGW(TAG, "Update check failed: %s", esp_err_to_name(err));
+}
+
+#define GITHUB_API_MAX (128 * 1024) /* latest-release JSON, notes included */
+
+/* GET /repos/{repo}/releases/latest into a heap buffer; caller frees. */
+static char *fetch_latest_release(const char *repo, size_t *length, auto_update_remote_t *info)
+{
+    char url[64 + RELEASE_REPO_CAP];
+    snprintf(url, sizeof(url), "https://api.github.com/repos/%s/releases/latest", repo);
+    esp_http_client_config_t config = {
+        .url = url, .crt_bundle_attach = esp_crt_bundle_attach, .timeout_ms = 10000,
+        .disable_auto_redirect = true, .buffer_size = 2048, .buffer_size_tx = 1024,
+        .user_agent = "ESP-Home-Panel-Updater",
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (!client) {
+        info->state = REMOTE_ERROR;
+        snprintf(info->detail, sizeof(info->detail), "Not enough memory for HTTPS");
+        return NULL;
+    }
+    esp_http_client_set_header(client, "Accept", "application/vnd.github+json");
+    esp_http_client_set_header(client, "X-GitHub-Api-Version", "2022-11-28");
+    char *body = NULL;
+    esp_err_t err = esp_http_client_open(client, 0);
+    if (err != ESP_OK) {
+        info->state = REMOTE_ERROR;
+        snprintf(info->detail, sizeof(info->detail), "Could not reach GitHub: %s", esp_err_to_name(err));
+        goto out;
+    }
+    esp_http_client_fetch_headers(client);
+    info->http_status = esp_http_client_get_status_code(client);
+    if (info->http_status != 200) {
+        info->state = REMOTE_ERROR;
+        if (info->http_status == 404)
+            snprintf(info->detail, sizeof(info->detail), "No published release in %.38s", repo);
+        else if (info->http_status == 403 || info->http_status == 429)
+            snprintf(info->detail, sizeof(info->detail), "GitHub rate limit reached; try again later");
+        else
+            snprintf(info->detail, sizeof(info->detail), "GitHub returned HTTP %d", info->http_status);
+        goto out;
+    }
+    body = malloc(GITHUB_API_MAX + 1);
+    if (!body) {
+        info->state = REMOTE_ERROR;
+        snprintf(info->detail, sizeof(info->detail), "Not enough memory for release data");
+        goto out;
+    }
+    size_t used = 0;
+    for (;;) {
+        int n = esp_http_client_read(client, body + used, GITHUB_API_MAX + 1 - used);
+        if (n < 0) { used = 0; break; }
+        if (n == 0) break;
+        used += n;
+        if (used > GITHUB_API_MAX) break;
+    }
+    if (!used || used > GITHUB_API_MAX || !esp_http_client_is_complete_data_received(client)) {
+        free(body);
+        body = NULL;
+        info->state = REMOTE_ERROR;
+        snprintf(info->detail, sizeof(info->detail), "Release data was incomplete or too large");
+        goto out;
+    }
+    body[used] = 0;
+    *length = used;
+out:
+    esp_http_client_cleanup(client);
+    return body;
+}
+
+/* Open the asset, following GitHub's redirect to its download host. */
+static esp_err_t open_release_asset(esp_http_client_handle_t client, int64_t *length,
+                                    auto_update_remote_t *info)
+{
+    /* Signed redirect URLs run to ~1 KB: keep them off the task stack. */
+    const size_t next_size = UPDATE_URL_CAP * 3;
+    char *next = malloc(next_size);
+    if (!next) return ESP_ERR_NO_MEM;
+    esp_err_t result = ESP_FAIL;
+    for (unsigned hop = 0; hop < 4; ++hop) {
+        esp_err_t err = esp_http_client_open(client, 0);
+        if (err != ESP_OK) {
+            info->state = REMOTE_ERROR;
+            snprintf(info->detail, sizeof(info->detail), "Could not download the release: %s", esp_err_to_name(err));
+            result = err;
+            goto out;
+        }
+        *length = esp_http_client_fetch_headers(client);
+        int status = esp_http_client_get_status_code(client);
+        info->http_status = status;
+        if (status == 200) {
+            result = ESP_OK;
+            goto out;
+        }
+        if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) break;
+        if (esp_http_client_set_redirection(client) != ESP_OK ||
+            esp_http_client_get_url(client, next, (int)next_size) != ESP_OK ||
+            !release_redirect_allowed(next)) {
+            info->state = REMOTE_ERROR;
+            snprintf(info->detail, sizeof(info->detail), "Release download redirected outside GitHub");
+            goto out;
+        }
+        esp_http_client_flush_response(client, NULL); /* discard the redirect body */
+    }
+    info->state = REMOTE_ERROR;
+    snprintf(info->detail, sizeof(info->detail), "Release download returned HTTP %d", info->http_status);
+out:
+    free(next);
+    return result;
+}
+
+/* GitHub releases: compare the tag first, download only a newer release. */
+static void check_github(const char *repo, const esp_partition_t *slot, auto_update_remote_t *info)
+{
+    size_t length = 0;
+    char *json = fetch_latest_release(repo, &length, info);
+    if (!json) return;
+    release_info_t release;
+    const char *problem = release_parse_latest(json, length, repo, &release);
+    free(json);
+    if (problem) {
+        info->state = REMOTE_ERROR;
+        strlcpy(info->detail, problem, sizeof(info->detail));
+        return;
+    }
+    strlcpy(info->version, release.version, sizeof(info->version));
+    info->size = release.size;
+
+    int order;
+    if (!panel_version_compare(release.version, esp_app_get_description()->version, &order)) {
+        info->state = REMOTE_ERROR;
+        snprintf(info->detail, sizeof(info->detail), "Cannot compare versions: expected MAJOR.MINOR.PATCH");
+        return;
+    }
+    if (order <= 0) {
+        info->state = order < 0 ? REMOTE_OLDER : REMOTE_CURRENT;
+        return;
+    }
+
+    /* Signed asset URLs are long: size the request buffer for them. */
+    esp_http_client_config_t config = {
+        .url = release.asset_url, .crt_bundle_attach = esp_crt_bundle_attach, .timeout_ms = 10000,
+        .disable_auto_redirect = true, .buffer_size = 4096, .buffer_size_tx = 4096,
+        .user_agent = "ESP-Home-Panel-Updater",
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (!client) {
+        info->state = REMOTE_ERROR;
+        snprintf(info->detail, sizeof(info->detail), "Not enough memory for HTTPS");
+        return;
+    }
+    int64_t content_length = 0;
+    esp_err_t err = open_release_asset(client, &content_length, info);
+    if (err == ESP_OK) err = install_image(client, slot, info, content_length, &release);
+    esp_http_client_cleanup(client);
+    if (err != ESP_OK) ESP_LOGW(TAG, "GitHub update failed: %s", info->detail);
+}
+
+static void check_source(unsigned revision)
+{
+    auto_update_remote_t info = {.size = -1, .revision = revision};
+    auto_update_source_t source;
+    auto_update_read_source(&source);
+    const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    if (source.mode == UPDATE_SOURCE_OFF) {
+        info.state = REMOTE_DISABLED;
+    } else if (!running || !slot || slot->address == running->address) {
         info.state = REMOTE_ERROR;
-        snprintf(info.detail, sizeof(info.detail), "Update check failed: %s", esp_err_to_name(err));
+        snprintf(info.detail, sizeof(info.detail), "No inactive OTA slot");
+    } else if (source.mode == UPDATE_SOURCE_GITHUB) {
+        check_github(source.repo, slot, &info);
+    } else {
+        check_url(source.url, slot, &info);
+    }
+    if (info.state == REMOTE_NOT_CHECKED) { /* no specific reason recorded */
+        info.state = REMOTE_ERROR;
+        snprintf(info.detail, sizeof(info.detail), "Update check failed");
     }
     info.checked_us = esp_timer_get_time();
     publish_remote(&info);
@@ -456,6 +697,6 @@ static void update_task(void *arg)
 
 void auto_update_start(void)
 {
-    if (xTaskCreate(update_task, "auto_ota", 8192, NULL, 3, NULL) != pdPASS)
+    if (xTaskCreate(update_task, "auto_ota", 10240, NULL, 3, NULL) != pdPASS)
         ESP_LOGE(TAG, "Could not start automatic firmware checks");
 }

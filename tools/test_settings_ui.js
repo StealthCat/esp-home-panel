@@ -13,7 +13,7 @@ const output=process.env.PANEL_UI_OUTPUT||'/tmp/panel-settings-check';fs.mkdirSy
  const version=fs.readFileSync(path.join(root,'version.txt'),'utf8').trim();
  const build='19fc8b42d7610a3e'.repeat(4);
  const firmwareStatus={version,project:'esp_home_panel_7c',build,pending:false,max_size:7340032,token:'test',
-  update_url:'https://updates.example.com/panel/firmware.bin',custom_ca:true,remote_revision:1,
+  update_mode:'github',update_repo:'StealthCat/esp-home-panel',update_url:'https://updates.example.com/panel/firmware.bin',custom_ca:false,remote_revision:1,
   remote_state:'current',remote_version:version,remote_project:'esp_home_panel_7c',remote_build:build,
   remote_size:3670016,remote_age_s:720};
  const browser=await chromium.launch({headless:true});
