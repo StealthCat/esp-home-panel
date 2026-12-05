@@ -115,7 +115,7 @@ const unsigned char firmware_html_start[] asm("_binary_firmware_html_start")="pa
 const unsigned char firmware_html_end[] asm("_binary_firmware_html_end")="";
 static unsigned char image[9000];
 /* Drive the production pull updater with a fragmented HTTP response. */
-typedef struct {const char *url; void *crt_bundle_attach; int timeout_ms; bool disable_auto_redirect;} esp_http_client_config_t;
+typedef struct {const char *url,*cert_pem; size_t cert_len; void *crt_bundle_attach; int timeout_ms; bool disable_auto_redirect;} esp_http_client_config_t;
 typedef httpd_req_t *esp_http_client_handle_t;
 static int http_status=200;
 static int64_t http_length=sizeof(image);
@@ -143,6 +143,23 @@ static int nvs_get_str(nvs_handle_t h,const char *key,char *s,size_t *n){strlcpy
 static int nvs_set_str(nvs_handle_t h,const char *key,const char *s){strlcpy(stored_url,s,sizeof(stored_url));return ESP_OK;}
 static int nvs_commit(nvs_handle_t h){return ESP_OK;}
 static void nvs_close(nvs_handle_t h){}
+#define ESP_ERR_NVS_NOT_FOUND 201
+#define ESP_ERR_INVALID_SIZE 202
+static unsigned char ca_blob[4097];
+static size_t ca_size;
+static int nvs_get_blob(nvs_handle_t h,const char *k,void *p,size_t *n){
+ if(!ca_size)return ESP_ERR_NVS_NOT_FOUND;
+ if(p){assert(*n>=ca_size);memcpy(p,ca_blob,ca_size);}*n=ca_size;return ESP_OK;
+}
+static int nvs_set_blob(nvs_handle_t h,const char *k,const void *p,size_t n){
+ assert(n<=sizeof(ca_blob));memcpy(ca_blob,p,n);ca_size=n;return ESP_OK;
+}
+static int nvs_erase_key(nvs_handle_t h,const char *k){ca_size=0;return ESP_OK;}
+typedef struct {int unused;} mbedtls_x509_crt;
+static void mbedtls_x509_crt_init(mbedtls_x509_crt *c){}
+static int mbedtls_x509_crt_parse(mbedtls_x509_crt *c,const unsigned char *p,size_t n){return strstr((const char*)p,"fixture")?0:-1;}
+static int mbedtls_x509_crt_get_ca_istrue(mbedtls_x509_crt *c){return 1;}
+static void mbedtls_x509_crt_free(mbedtls_x509_crt *c){}
 #define TAG auto_update_tag
 #include "auto_update.c"
 #undef TAG
@@ -176,6 +193,14 @@ static void test_pull_update(void){
  assert(auto_update_save(&request)==ESP_OK && !strcmp(stored_url,url));
  request.content_len=0;assert(auto_update_save(&request)==ESP_OK && !stored_url[0]);
  assert(!valid_url("http://updates.example/panel.bin"));
+ const char *pem="-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n";
+ request.body=(const unsigned char*)pem;request.position=0;request.content_len=strlen(pem);
+ assert(auto_update_save_ca(&request)==ESP_OK && auto_update_has_ca());
+ char *saved=NULL;size_t size=0;assert(read_ca(&saved,&size)==ESP_OK && size==strlen(pem)+1 && !strcmp(saved,pem));free(saved);
+ request.position=0;request.content_len=12;assert(auto_update_save_ca(&request)==ESP_FAIL && auto_update_has_ca());
+ request.content_len=0;assert(auto_update_save_ca(&request)==ESP_OK && !auto_update_has_ca());
+ char hex[65];current.app_elf_sha256[0]=0x12;current.app_elf_sha256[31]=0xfe;
+ firmware_build_id(&current,hex);assert(strlen(hex)==64 && !strncmp(hex,"12",2) && !strcmp(hex+62,"fe"));
 }
 static void upload(void){assert(firmware_upload(&request)==ESP_OK);}
 int main(void){
@@ -208,7 +233,7 @@ int main(void){
  reset();read_chunk=4096;read_failure=-1;upload();assert(status==400 && abort_count==1 && !boot_count);
  reset();read_failure=HTTPD_SOCK_ERR_TIMEOUT;upload();assert(status==400 && !begin_count && read_calls==5);
  reset();read_chunk=4096;read_failure=HTTPD_SOCK_ERR_TIMEOUT;upload();assert(status==400 && abort_count==1 && !boot_count);
- reset();assert(ota_update_register(NULL)==0 && registered==4);
+ reset();assert(ota_update_register(NULL)==0 && registered==5);
  ota_state=ESP_OTA_IMG_PENDING_VERIFY;ota_update_boot_begin();assert(timer_started==1);
  now=29000000;ota_update_boot_poll(true);assert(confirm_count==0);
  now=31000000;ota_update_boot_poll(false);assert(confirm_count==0);
@@ -226,7 +251,7 @@ def main():
         (tmp/'stubs.h').write_text(STUBS)
         for name in ('esp_err.h','esp_http_server.h','esp_random.h','mbedtls/base64.h',
                      'cJSON.h','esp_app_desc.h','esp_app_format.h','esp_log.h','esp_ota_ops.h',
-                     'esp_system.h','esp_timer.h','esp_crt_bundle.h','esp_http_client.h','nvs.h','freertos/FreeRTOS.h','freertos/task.h'):
+                     'esp_system.h','esp_timer.h','esp_crt_bundle.h','esp_http_client.h','nvs.h','mbedtls/x509_crt.h','freertos/FreeRTOS.h','freertos/task.h'):
             path=tmp/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('#include "stubs.h"\n')
         (tmp/'test.c').write_text(HARNESS)
         subprocess.run([os.environ.get('CC','cc'),'-std=gnu11','-Wall','-Wextra',

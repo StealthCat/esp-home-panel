@@ -12,6 +12,7 @@ async function fixture(states=[ready], upload={status:200, responseText:'{"build
     disabled:['file','upload'].includes(m[1]), files:[], events:{},
     addEventListener(name, fn) {this.events[name]=fn;}
   }]));
+  const posts=[];
   let last=states[states.length-1], sent=null;
   class XHR {
     headers={};
@@ -24,14 +25,24 @@ async function fixture(states=[ready], upload={status:200, responseText:'{"build
     document:{getElementById:id=>{assert.ok(nodes[id],`Unknown element ${id}`);return nodes[id];}},
     window:{addEventListener(){}}, confirm:()=>true, AbortSignal,
     setTimeout:fn=>{queueMicrotask(fn);}, XMLHttpRequest:XHR,
-    fetch:async()=>{const value=states.length?states.shift():last;if(value.error)return {ok:false,status:value.error};return {ok:true,json:async()=>value};}
+    fetch:async(url,options)=>{if(options.method==='POST'){posts.push({url,options});return {ok:true};}const value=states.length?states.shift():last;if(value.error)return {ok:false,status:value.error};return {ok:true,json:async()=>value};}
   });
   const settle=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
   await settle();
-  return {nodes,settle,sent:()=>sent};
+  return {nodes,settle,posts,sent:()=>sent};
 }
 (async()=>{
   let f=await fixture();assert.equal(f.nodes.version.textContent,'test');assert.equal(f.nodes.upload.disabled,true);
+  const cert={name:'local-ca.pem',size:1200};
+  f.nodes['ca-file'].files=[cert];f.nodes['ca-file'].events.change();
+  await f.nodes['ca-upload'].events.click();
+  assert.equal(f.posts[0].url,'/firmware/ca');assert.equal(f.posts[0].options.body,cert);
+  assert.equal(f.posts[0].options.headers['X-OTA-Token'],'before');
+  assert.equal(f.nodes['ca-remove'].disabled,false);
+  await f.nodes['ca-remove'].events.click();assert.equal(f.posts[1].options.body,'');
+  assert.equal(f.nodes['ca-remove'].disabled,true);
+  f.nodes.source.value='https://panel.example/firmware.bin';await f.nodes['save-source'].events.click();
+  assert.equal(f.posts[2].url,'/firmware/source');assert.equal(f.posts[2].options.body,f.nodes.source.value);
   f.nodes.file.files=[{name:'firmware.bin',size:8000000}];f.nodes.file.events.change();assert.equal(f.nodes.upload.disabled,true);
   f.nodes.file.files=[{name:'firmware.bin',size:4096}];f.nodes.file.events.change();assert.equal(f.nodes.upload.disabled,false);
   f=await fixture([{error:403}]);assert.match(f.nodes.status.textContent,/administrator password/);assert.equal(f.nodes.file.disabled,true);

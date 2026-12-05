@@ -3,6 +3,7 @@
 #include "web_security.h"
 #include "network.h"
 
+#include <ctype.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs.h"
+#include "mbedtls/x509_crt.h"
+
+#define CA_PEM_MAX 4096
 
 static const char *TAG = "auto_ota";
 static atomic_uint source_revision;
@@ -52,13 +56,108 @@ static esp_err_t save_error(httpd_req_t *req, const char *status, const char *me
     return ESP_FAIL; /* Close the session, including any unread request body. */
 }
 
+static bool authorize_change(httpd_req_t *req)
+{
+    if (!web_security_authorize(req, true)) return false;
+    char token[34];
+    if (httpd_req_get_hdr_value_str(req, "X-OTA-Token", token, sizeof(token)) == ESP_OK &&
+        web_security_check_token(token)) return true;
+    save_error(req, "403 Forbidden", "Reload the firmware page and try again.");
+    return false;
+}
+
+/* A blank POST removes the override. Store PEM as a blob so NVS can span pages. */
+static esp_err_t read_ca(char **pem, size_t *size)
+{
+    nvs_handle_t nvs;
+    *size = 0;
+    if (pem) *pem = NULL;
+    esp_err_t err = nvs_open("panelcfg", NVS_READONLY, &nvs);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    if (err != ESP_OK) return err;
+    err = nvs_get_blob(nvs, "ota_ca", NULL, size);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        *size = 0;
+        err = ESP_OK;
+    } else if (err == ESP_OK) {
+        if (*size < 2 || *size > CA_PEM_MAX + 1) err = ESP_ERR_INVALID_SIZE;
+        else if (pem) {
+            *pem = malloc(*size);
+            err = *pem ? nvs_get_blob(nvs, "ota_ca", *pem, size) : ESP_ERR_NO_MEM;
+            if (err == ESP_OK && (*pem)[*size - 1] != 0) err = ESP_ERR_INVALID_SIZE;
+        }
+    }
+    nvs_close(nvs);
+    return err;
+}
+
+bool auto_update_has_ca(void)
+{
+    size_t size;
+    return read_ca(NULL, &size) == ESP_OK && size > 0;
+}
+
+static bool valid_ca(const char *pem, size_t length)
+{
+    static const char begin[] = "-----BEGIN CERTIFICATE-----";
+    static const char end[] = "-----END CERTIFICATE-----";
+    if (strlen(pem) != length || strncmp(pem, begin, sizeof(begin)-1)) return false;
+    const char *tail = strstr(pem, end);
+    if (!tail) return false;
+    tail += sizeof(end)-1;
+    while (isspace((unsigned char)*tail)) ++tail;
+    if (*tail) return false;
+    mbedtls_x509_crt crt;
+    mbedtls_x509_crt_init(&crt);
+    bool valid = mbedtls_x509_crt_parse(&crt, (const unsigned char *)pem, length + 1) == 0 &&
+                 mbedtls_x509_crt_get_ca_istrue(&crt);
+    mbedtls_x509_crt_free(&crt);
+    return valid;
+}
+
+esp_err_t auto_update_save_ca(httpd_req_t *req)
+{
+    if (!authorize_change(req)) return ESP_FAIL;
+    if (req->content_len > CA_PEM_MAX)
+        return save_error(req, "400 Bad Request", "Choose a CA certificate of at most 4 KiB.");
+    char *pem = NULL;
+    if (req->content_len) {
+        pem = malloc(req->content_len + 1);
+        if (!pem) return save_error(req, "503 Service Unavailable", "Not enough memory.");
+        size_t received = 0;
+        while (received < req->content_len) {
+            int n = httpd_req_recv(req, pem + received, req->content_len - received);
+            if (n <= 0) break;
+            received += n;
+        }
+        pem[received] = 0;
+        if (received != req->content_len || !valid_ca(pem, received)) {
+            free(pem);
+            return save_error(req, "400 Bad Request", "Choose a single PEM-encoded CA certificate.");
+        }
+    }
+    if (!ota_update_acquire()) {
+        free(pem);
+        return save_error(req, "409 Conflict", "An update is in progress. Try again shortly.");
+    }
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open("panelcfg", NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = pem ? nvs_set_blob(nvs, "ota_ca", pem, req->content_len + 1) : nvs_erase_key(nvs, "ota_ca");
+        if (!pem && err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+        if (err == ESP_OK) err = nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+    free(pem);
+    if (err == ESP_OK) atomic_fetch_add(&source_revision, 1);
+    ota_update_release();
+    if (err != ESP_OK) return save_error(req, "500 Internal Server Error", "Could not save certificate setting.");
+    return httpd_resp_sendstr(req, "Saved");
+}
+
 esp_err_t auto_update_save(httpd_req_t *req)
 {
-    if (!web_security_authorize(req, true)) return ESP_FAIL;
-    char token[34];
-    if (httpd_req_get_hdr_value_str(req, "X-OTA-Token", token, sizeof(token)) != ESP_OK ||
-        !web_security_check_token(token))
-        return save_error(req, "403 Forbidden", "Reload the firmware page and try again.");
+    if (!authorize_change(req)) return ESP_FAIL;
     char url[UPDATE_URL_CAP];
     if (req->content_len >= sizeof(url))
         return save_error(req, "400 Bad Request", "Update URL is too long.");
@@ -156,15 +255,26 @@ static void check_source(void)
     const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
     const esp_partition_t *running = esp_ota_get_running_partition();
     if (!running || !slot || slot->address == running->address) return;
+    char *pem = NULL;
+    size_t pem_size;
+    esp_err_t err = read_ca(&pem, &pem_size);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Could not load update certificate: %s", esp_err_to_name(err));
+        free(pem);
+        return;
+    }
     esp_http_client_config_t config = {
-        .url = url, .crt_bundle_attach = esp_crt_bundle_attach,
+        .url = url, .cert_pem = pem, .cert_len = pem_size,
+        .crt_bundle_attach = pem ? NULL : esp_crt_bundle_attach,
         .timeout_ms = 10000, .disable_auto_redirect = true,
     };
     esp_http_client_handle_t client = esp_http_client_init(&config);
-    if (!client) return;
-    esp_err_t err = esp_http_client_open(client, 0);
-    if (err == ESP_OK) err = download(client, slot);
-    esp_http_client_cleanup(client);
+    if (client) {
+        err = esp_http_client_open(client, 0);
+        if (err == ESP_OK) err = download(client, slot);
+        esp_http_client_cleanup(client);
+    } else err = ESP_ERR_NO_MEM;
+    free(pem);
     if (err != ESP_OK) ESP_LOGW(TAG, "Update check failed: %s", esp_err_to_name(err));
 }
 

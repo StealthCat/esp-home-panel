@@ -9,7 +9,12 @@
 <section class="card"><h2>Automatic updates</h2><label for="source">Firmware image URL</label>
 <input id="source" type="url" maxlength="511" placeholder="https://updates.example.com/panel/firmware.bin" disabled>
 <p>Check this direct HTTPS link every two hours. A newer version installs automatically and restarts the panel. Save an empty URL to turn checks off.</p>
-<button id="save-source" disabled>Save update URL</button><p id="source-status" role="status" aria-live="polite"></p></section>
+<button id="save-source" disabled>Save update URL</button><p id="source-status" role="status" aria-live="polite"></p>
+<h3>HTTPS certificate authority</h3><p id="ca-mode">Loading trust settings…</p>
+<label for="ca-file">CA certificate (.pem)</label><input id="ca-file" type="file" accept=".pem,.crt,application/x-pem-file" disabled>
+<p>For a private HTTPS server, upload its CA certificate (up to 4 KiB) before saving the firmware URL.</p>
+<div class="actions"><button id="ca-upload" disabled>Upload CA certificate</button><button class="secondary" id="ca-remove" disabled>Use built-in authorities</button></div>
+<p id="ca-status" role="status" aria-live="polite"></p></section>
 <section class="card"><h2>Upload an update</h2><p>Choose the application <strong>firmware.bin</strong> built for this panel. Keep the panel powered until it finishes restarting.</p>
 <label for="file">Firmware file</label><input id="file" type="file" accept=".bin,application/octet-stream" disabled>
 <small id="limit">Checking available space…</small><p><small>Use the application file, not a bootloader, partition table, or combined flash image.</small></p>
@@ -23,7 +28,26 @@ function status(message,error=false){$('status').textContent=message;$('status')
 function show(data){$('version').textContent=data.version;$('build').textContent=data.build.slice(0,16);$('boot').textContent=data.pending?'Checking startup…':'Ready';$('limit').textContent=`Maximum file size: ${(data.max_size/1048576).toFixed(1)} MiB`;}
 function enable(){const file=$('file').files[0];$('upload').disabled=busy||!info||info.pending||!file||!file.size||file.size>info.max_size;}
 async function fetchStatus(){const response=await fetch('/firmware/status',{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(8000)});if(!response.ok)throw Error(response.status===403?'Set an administrator password in Settings, then save and reboot before updating.':`Unable to read firmware status (${response.status}). Reload to sign in as admin.`);return response.json();}
-async function load(){try{info=await fetchStatus();show(info);$('source').value=info.update_url||'';$('source').disabled=false;$('save-source').disabled=false;$('file').disabled=info.pending||!info.max_size;enable();status(info.pending?'Startup checks are running. Please wait…':'Choose a firmware file to begin.');if(info.pending)setTimeout(load,3000);}catch(e){status(e.message,true);$('limit').textContent='';}}
+async function load(){try{info=await fetchStatus();show(info);showCA(info.custom_ca);$('source').value=info.update_url||'';$('source').disabled=false;$('save-source').disabled=false;$('file').disabled=info.pending||!info.max_size;enable();status(info.pending?'Startup checks are running. Please wait…':'Choose a firmware file to begin.');if(info.pending)setTimeout(load,3000);}catch(e){status(e.message,true);$('limit').textContent='';}}
+function showCA(custom){
+  $('ca-mode').textContent=custom?'Firmware downloads trust the uploaded CA.':'Firmware downloads trust the built-in certificate authorities.';
+  $('ca-file').disabled=false;$('ca-remove').disabled=!custom;
+  $('ca-upload').disabled=!$('ca-file').files[0];
+}
+$('ca-file').addEventListener('change',()=>showCA(info&&info.custom_ca));
+async function saveCA(remove){
+  const file=$('ca-file').files[0], result=$('ca-status');
+  if(!remove&&(!file||!file.size||file.size>4096)){result.textContent='Choose a PEM certificate between 1 byte and 4 KiB.';return;}
+  for(const id of ['ca-file','ca-upload','ca-remove'])$(id).disabled=true;
+  try {
+    const response=await fetch('/firmware/ca',{method:'POST',headers:{'X-OTA-Token':info.token},body:remove?'':file});
+    if(!response.ok)throw Error(await response.text());
+    info.custom_ca=!remove;$('ca-file').value='';result.textContent=remove?'Built-in trust restored.':'CA certificate saved.';
+  }catch(error){result.textContent=error.message;}
+  finally{showCA(info.custom_ca);}
+}
+$('ca-upload').addEventListener('click',()=>saveCA(false));
+$('ca-remove').addEventListener('click',()=>saveCA(true));
 $('save-source').addEventListener('click',async()=>{
   const button=$('save-source'), input=$('source'), result=$('source-status');
   button.disabled=true;input.disabled=true;

@@ -86,6 +86,17 @@ static esp_err_t firmware_page(httpd_req_t *req)
                           firmware_html_end - firmware_html_start - 1);
 }
 
+static void firmware_build_id(const esp_app_desc_t *app, char hex[65])
+{
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(app->app_elf_sha256); ++i) {
+        unsigned byte = app->app_elf_sha256[i];
+        hex[2 * i] = digits[byte >> 4];
+        hex[2 * i + 1] = digits[byte & 15];
+    }
+    hex[64] = 0;
+}
+
 static esp_err_t firmware_status(httpd_req_t *req)
 {
     if (!web_security_authorize(req, true)) return ESP_OK;
@@ -96,11 +107,12 @@ static esp_err_t firmware_status(httpd_req_t *req)
     bool pending = running && esp_ota_get_state_partition(running, &state) == ESP_OK &&
                    state == ESP_OTA_IMG_PENDING_VERIFY;
     char sha[65];
-    esp_app_get_elf_sha256(sha, sizeof(sha));
+    firmware_build_id(app, sha);
     cJSON *json = cJSON_CreateObject();
     if (!json) return fail_request(req, "503 Service Unavailable", "Not enough memory.");
     char url[UPDATE_URL_CAP];
     auto_update_read_url(url);
+    cJSON_AddBoolToObject(json, "custom_ca", auto_update_has_ca());
     cJSON_AddStringToObject(json, "update_url", url);
     cJSON_AddStringToObject(json, "version", app->version);
     cJSON_AddStringToObject(json, "build", sha);
@@ -188,9 +200,7 @@ static esp_err_t firmware_upload_locked(httpd_req_t *req)
             if (!ota_image_compatible(buffer)) { error = "This is not an ESP Home Panel ESP32-S3 application image."; break; }
             esp_app_desc_t candidate;
             memcpy(&candidate, buffer + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t), sizeof(candidate));
-            for (size_t i = 0; i < sizeof(candidate.app_elf_sha256); ++i) {
-                snprintf(expected_build + 2 * i, 3, "%02x", candidate.app_elf_sha256[i]);
-            }
+            firmware_build_id(&candidate, expected_build);
             esp_err_t err = esp_ota_begin(next, req->content_len, &handle);
             if (err != ESP_OK) {
                 ESP_LOGE(TAG, "OTA begin failed: %s", esp_err_to_name(err));
@@ -239,6 +249,7 @@ esp_err_t ota_update_register(httpd_handle_t server)
     const httpd_uri_t routes[] = {
         {.uri = "/firmware", .method = HTTP_GET, .handler = firmware_page},
         {.uri = "/firmware/status", .method = HTTP_GET, .handler = firmware_status},
+        {.uri = "/firmware/ca", .method = HTTP_POST, .handler = auto_update_save_ca},
         {.uri = "/firmware/source", .method = HTTP_POST, .handler = auto_update_save},
         {.uri = "/firmware/upload", .method = HTTP_POST, .handler = firmware_upload},
     };
