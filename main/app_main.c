@@ -10,6 +10,7 @@
 #include "weather.h"
 #include "esp_timer.h"
 #include "reset_reason.h"
+#include "log_buffer.h"
 
 #include "esp_err.h"
 #include "esp_log.h"
@@ -48,8 +49,10 @@ static void remember_display(bool ok)
 
 void app_main(void)
 {
-    ota_update_boot_begin();
     esp_reset_reason_t reset = esp_reset_reason();
+    /* First, so everything this boot logs can be read from the web page. */
+    log_buffer_start(panel_reset_reason_text(reset));
+    ota_update_boot_begin();
     if (reset == ESP_RST_BROWNOUT || reset == ESP_RST_PANIC || reset == ESP_RST_INT_WDT ||
         reset == ESP_RST_TASK_WDT || reset == ESP_RST_WDT) {
         ESP_LOGW(TAG, "Last reset: %s", panel_reset_reason_text(reset));

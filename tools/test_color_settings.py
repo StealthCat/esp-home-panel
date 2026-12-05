@@ -32,6 +32,13 @@ static size_t strlcpy(char *d,const char *s,size_t n) {
 }
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
+#define MALLOC_CAP_INTERNAL 4
+static void *heap_caps_malloc(size_t s,int c) {(void)c;return malloc(s);}
+static size_t heap_caps_get_free_size(int c) {(void)c;return 123456;}
+static size_t heap_caps_get_minimum_free_size(int c) {(void)c;return 65432;}
+typedef struct {char version[32];} esp_app_desc_t;
+static const esp_app_desc_t *esp_app_get_description(void) {static const esp_app_desc_t d={"9.8.7"};return &d;}
+#define ESP_RETURN_ON_ERROR(x,tag,...) do{esp_err_t e_=(x);if(e_!=ESP_OK)return e_;}while(0)
 static void *heap_caps_calloc(size_t n,size_t s,int c) {(void)c;return calloc(n,s);}
 #define ESP_MAC_WIFI_STA 0
 static int esp_read_mac(uint8_t *m,int t) {(void)t;memset(m,1,6);return 0;}
@@ -108,6 +115,10 @@ HARNESS = r'''
 #include "settings.c"
 #undef TAG
 #include "web_config.c"
+#define LOG_BUFFER_HOST_TEST
+#include "log_buffer.c"
+static log_ring_t test_ring;
+size_t log_buffer_copy(char *out,size_t size) {return log_ring_read(&test_ring,out,size);}
 ambient_light_reading_t sensors_ambient_light(void) {return (ambient_light_reading_t){0};}
 presence_reading_t c4001_reading(void) {return (presence_reading_t){0};}
 presence_diagnostic_t c4001_diagnostic(void) {
@@ -138,6 +149,27 @@ static void post(const char *body) {
 }
 int main(void) {
     assert(settings_init()==ESP_OK);
+    {   /* Device log: summary, colour codes removed, oldest lines dropped, survives a restart. */
+        log_ring_open(&test_ring);
+        const char *line="\033[0;33mW (123) c4001: Radar 0x2A: no answer\033[0m\r\n";
+        log_ring_write(&test_ring,line,strlen(line));
+        httpd_req_t logs={0};response[0]=0;assert(log_handler(&logs)==ESP_OK);
+        assert(strstr(response,"ESP Home Panel 9.8.7\n") && strstr(response,"Uptime: 0d 00:00:10\n"));
+        assert(strstr(response,"Last restart: power on\n") && strstr(response,"internal 123456 (lowest 65432)"));
+        assert(strstr(response,"Radar: disabled, address 0x2A, Waiting for first radar poll\n"));
+        assert(strstr(response,"\nW (123) c4001: Radar 0x2A: no answer\n") && !strchr(response,'\033') && !strchr(response,'\r'));
+        authorized=false;response[0]=0;assert(log_handler(&logs)==ESP_OK && !response[0]);authorized=true;
+        log_ring_t copy=test_ring;log_ring_open(&copy);assert(copy.length==test_ring.length); /* kept across a restart */
+        copy.head^=1;log_ring_open(&copy);assert(copy.length==0);                              /* garbage is discarded */
+        char text[64];
+        for(int i=0;i<1000;i++){int n=snprintf(text,sizeof(text),"line %04d of the device log\n",i);log_ring_write(&test_ring,text,n);}
+        assert(test_ring.length==LOG_RING_SIZE);
+        static char all[LOG_RING_SIZE+1];size_t n=log_ring_read(&test_ring,all,LOG_RING_SIZE);all[n]=0;
+        assert(n==LOG_RING_SIZE && !strstr(all,"c4001") && !strstr(all,"line 0000") && strstr(all,"line 0999 of the device log\n"));
+        assert(!strcmp(all+n-28,"line 0999 of the device log\n"));
+        char tail[29];assert(log_ring_read(&test_ring,tail,28)==28);tail[28]=0;assert(!strcmp(tail,all+n-28));
+        response[0]=0;
+    }
     uint32_t defaults[6]={0xFF0000,0xFF8000,0xFFFF00,0x00FF00,0x0066FF,0xA020F0};
     assert(!memcmp(settings_get()->color_presets,defaults,sizeof(defaults)));
     post("color_0=%23123456&color_1=%23ffffff&color_2=%23000000&color_3=%23AbCdEf&color_4=%23010203&color_5=%23e83691");
@@ -335,7 +367,8 @@ def main():
         (tmp / "stubs.h").write_text(STUBS)
         for name in ("esp_err.h", "esp_heap_caps.h", "esp_log.h", "esp_mac.h",
                      "nvs.h", "sdkconfig.h", "esp_http_server.h", "esp_system.h",
-                     "freertos/FreeRTOS.h", "freertos/task.h", "esp_timer.h"):
+                     "freertos/FreeRTOS.h", "freertos/task.h", "esp_timer.h",
+                     "esp_app_desc.h", "esp_check.h"):
             path = tmp / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('#include "stubs.h"\n')

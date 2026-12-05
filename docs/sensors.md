@@ -161,6 +161,12 @@ availability topic; that message alone does not say why.
   address between 0x2A and 0x2B, save, and reboot.
 - **Radar is responding but not initialized**: wait briefly for sensor
   startup, then power-cycle the panel and radar if persistent.
+- **Cannot read radar status after stop**: the radar acknowledged the
+  stop command and then did not answer. The firmware now keeps asking for
+  three seconds before starting over. If it persists, open the device log
+  (**System → Diagnostics**): `I2C ESP_ERR_TIMEOUT` means the bus is being
+  held (wiring, cable length, pull-ups); `ESP_ERR_INVALID_STATE` or
+  `ESP_ERR_INVALID_RESPONSE` means the radar did not acknowledge.
 - **Configuration readback differs / cannot start**: the radar is detected
   but cannot complete the presence-mode setup; check the selected I2C
   mode, cable reliability, and available power. Note the raw status value.

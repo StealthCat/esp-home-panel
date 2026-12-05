@@ -60,6 +60,7 @@ idf_component_register(
         "mqtt_bridge.c"
         "sensors.c"
         "c4001.c"
+        "log_buffer.c"
         "display_policy.c"
         "weather.c"
         "weather_parse.c"
