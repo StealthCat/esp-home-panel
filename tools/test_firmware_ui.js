@@ -55,5 +55,22 @@ async function fixture(states=[ready], upload={status:200, responseText:'{"build
   assert.match(f.nodes.status.textContent,/Update complete/);assert.equal(f.nodes.progress.value,100);
   f=await fixture([ready,{...ready,token:'after'}]);f.nodes.file.files=[{name:'firmware.bin',size:4096}];f.nodes.upload.events.click();await f.settle();
   assert.match(f.nodes.status.textContent,/rolled back/);
-  console.log('Firmware page checks passed: initial state, limits, password setup, errors, progress, restart and rollback result');
+  // Server firmware panel: shows what the HTTPS update source offers.
+  const remote={...ready,project:'esp_home_panel_7c',remote_state:'older',remote_version:'0.9.0',remote_project:'esp_home_panel_7c',remote_build:'cccc'.repeat(16),remote_size:2097152,remote_age_s:600,remote_detail:''};
+  f=await fixture([remote]);
+  assert.match(f.nodes['remote-state'].textContent,/older version/);
+  assert.equal(f.nodes['remote-version'].textContent,'0.9.0');
+  assert.equal(f.nodes['remote-size'].textContent,'2.00 MiB');
+  assert.equal(f.nodes['remote-age'].textContent,'10 min ago');
+  assert.equal(f.nodes['check-now'].disabled,false);
+  f=await fixture([{...ready,remote_state:'not_checked',remote_age_s:-1},{...remote,remote_state:'current',remote_version:'test',remote_build:'aaaa',remote_age_s:0}]);
+  assert.equal(f.nodes['remote-age'].textContent,'Never');assert.equal(f.nodes['remote-version'].textContent,'—');
+  await f.nodes['check-now'].events.click();
+  assert.equal(f.posts[0].url,'/firmware/check');assert.equal(f.posts[0].options.headers['X-OTA-Token'],'before');
+  assert.match(f.nodes['remote-state'].textContent,/Up to date/);assert.equal(f.nodes['remote-build'].textContent,'aaaa (installed)');
+  assert.equal(f.nodes['check-status'].textContent,'Check complete.');
+  f=await fixture([{...ready,remote_state:'error',remote_http:404,remote_detail:'Server returned HTTP 404',remote_age_s:30}]);
+  assert.match(f.nodes['remote-state'].textContent,/failed — Server returned HTTP 404/);assert.equal(f.nodes['remote-state'].className,'error');
+  assert.equal(f.nodes['remote-age'].textContent,'Just now');
+  console.log('Firmware page checks passed: initial state, limits, password setup, errors, progress, restart, rollback result and update-server status');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -614,7 +614,7 @@ static esp_err_t root_handler(httpd_req_t *req)
         "<p class='hint'>Set an administrator password before your first upload.</p></section>"
         "<section class='card full danger-card' data-tab='system'><h2>Restart or reset</h2>"
         "<p class='hint'>Reboot keeps your saved settings. Unsaved edits will be discarded.</p>"
-        "<p class='hint'>Reset configuration restores firmware defaults for Wi-Fi, MQTT, display, sensors, and administrator access. The panel will restart.</p>"
+        "<p class='hint'>Reset configuration restores firmware defaults for Wi-Fi, MQTT, display, sensors, and administrator access, and clears the automatic update URL and any uploaded update certificate. The panel will restart.</p>"
         "<div class='actions'><button class='secondary' type='submit' form='reboot-form'>Reboot</button>"
         "<button class='danger' type='submit' form='reset-form'>Reset configuration</button></div></section>"
         "</div><div class='savebar'><div><strong id='change-status'>Settings ready</strong>"
@@ -998,7 +998,7 @@ esp_err_t web_config_start(void)
 
     web_security_init();
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 10;
+    config.max_uri_handlers = 12;
     config.stack_size = 12288;
     config.lru_purge_enable = true;
 

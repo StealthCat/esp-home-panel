@@ -86,15 +86,39 @@ static esp_err_t firmware_page(httpd_req_t *req)
                           firmware_html_end - firmware_html_start - 1);
 }
 
-static void firmware_build_id(const esp_app_desc_t *app, char hex[65])
+static void sha256_hex(const unsigned char sha[32], char hex[65])
 {
     static const char digits[] = "0123456789abcdef";
-    for (size_t i = 0; i < sizeof(app->app_elf_sha256); ++i) {
-        unsigned byte = app->app_elf_sha256[i];
-        hex[2 * i] = digits[byte >> 4];
-        hex[2 * i + 1] = digits[byte & 15];
+    for (size_t i = 0; i < 32; ++i) {
+        hex[2 * i] = digits[sha[i] >> 4];
+        hex[2 * i + 1] = digits[sha[i] & 15];
     }
     hex[64] = 0;
+}
+
+static void firmware_build_id(const esp_app_desc_t *app, char hex[65])
+{
+    sha256_hex(app->app_elf_sha256, hex);
+}
+
+/* What the automatic updater last found on the HTTPS server. */
+static void add_remote_status(cJSON *json)
+{
+    auto_update_remote_t remote;
+    auto_update_remote(&remote);
+    cJSON_AddStringToObject(json, "remote_state", auto_update_remote_state_name(remote.state));
+    cJSON_AddStringToObject(json, "remote_detail", remote.detail);
+    cJSON_AddNumberToObject(json, "remote_http", remote.http_status);
+    cJSON_AddNumberToObject(json, "remote_size", (double)remote.size);
+    cJSON_AddNumberToObject(json, "remote_age_s", remote.checked_us > 0 ?
+        (double)((esp_timer_get_time() - remote.checked_us) / 1000000) : -1);
+    if (remote.has_image) {
+        char build[65];
+        sha256_hex(remote.build, build);
+        cJSON_AddStringToObject(json, "remote_version", remote.version);
+        cJSON_AddStringToObject(json, "remote_project", remote.project);
+        cJSON_AddStringToObject(json, "remote_build", build);
+    }
 }
 
 static esp_err_t firmware_status(httpd_req_t *req)
@@ -114,7 +138,9 @@ static esp_err_t firmware_status(httpd_req_t *req)
     auto_update_read_url(url);
     cJSON_AddBoolToObject(json, "custom_ca", auto_update_has_ca());
     cJSON_AddStringToObject(json, "update_url", url);
+    add_remote_status(json);
     cJSON_AddStringToObject(json, "version", app->version);
+    cJSON_AddStringToObject(json, "project", app->project_name);
     cJSON_AddStringToObject(json, "build", sha);
     cJSON_AddStringToObject(json, "slot", running ? running->label : "unknown");
     cJSON_AddNumberToObject(json, "max_size", next ? next->size : 0);
@@ -145,11 +171,8 @@ bool ota_image_compatible(const unsigned char *data)
 
 static esp_err_t firmware_upload_locked(httpd_req_t *req)
 {
-    /* Only the inactive app slot is written. NVS/bootloader/table are untouched. */
-    if (!web_security_authorize(req, true)) {
-        httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req));
-        return ESP_OK;
-    }
+    /* Only the inactive app slot is written. NVS/bootloader/table are untouched.
+     * The caller has already authenticated the request. */
     char token[34], content_type[40];
     if (httpd_req_get_hdr_value_str(req, "X-OTA-Token", token, sizeof(token)) != ESP_OK ||
         !web_security_check_token(token)) {
@@ -238,6 +261,12 @@ static esp_err_t firmware_upload_locked(httpd_req_t *req)
 
 static esp_err_t firmware_upload(httpd_req_t *req)
 {
+    /* Authenticate first: unauthenticated clients must not learn whether an
+     * update is running, nor take the update lock even briefly. */
+    if (!web_security_authorize(req, true)) {
+        httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req));
+        return ESP_OK;
+    }
     if (!ota_update_acquire()) return fail_request(req, "409 Conflict", "Firmware update in progress.");
     esp_err_t result = firmware_upload_locked(req);
     ota_update_release();
@@ -251,6 +280,7 @@ esp_err_t ota_update_register(httpd_handle_t server)
         {.uri = "/firmware/status", .method = HTTP_GET, .handler = firmware_status},
         {.uri = "/firmware/ca", .method = HTTP_POST, .handler = auto_update_save_ca},
         {.uri = "/firmware/source", .method = HTTP_POST, .handler = auto_update_save},
+        {.uri = "/firmware/check", .method = HTTP_POST, .handler = auto_update_check_now},
         {.uri = "/firmware/upload", .method = HTTP_POST, .handler = firmware_upload},
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); ++i) {

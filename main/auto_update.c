@@ -17,6 +17,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include <stdio.h>
 #include "nvs.h"
 #include "mbedtls/x509_crt.h"
 
@@ -26,6 +27,51 @@ static const char *TAG = "auto_ota";
 static atomic_uint source_revision;
 #define CHECK_INTERVAL_US (2LL * 60 * 60 * 1000000)
 #define HEADER_BYTES (sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t))
+
+/* Written by the update task, read by the HTTP server. */
+static portMUX_TYPE s_remote_lock = portMUX_INITIALIZER_UNLOCKED;
+static auto_update_remote_t s_remote = {.size = -1};
+
+void auto_update_remote(auto_update_remote_t *out)
+{
+    portENTER_CRITICAL(&s_remote_lock);
+    *out = s_remote;
+    portEXIT_CRITICAL(&s_remote_lock);
+}
+
+static void publish_remote(const auto_update_remote_t *info)
+{
+    portENTER_CRITICAL(&s_remote_lock);
+    s_remote = *info;
+    portEXIT_CRITICAL(&s_remote_lock);
+}
+
+const char *auto_update_remote_state_name(auto_update_remote_state_t state)
+{
+    switch (state) {
+    case REMOTE_DISABLED: return "disabled";
+    case REMOTE_CURRENT: return "current";
+    case REMOTE_OLDER: return "older";
+    case REMOTE_INSTALLING: return "installing";
+    case REMOTE_ROLLED_BACK: return "rolled_back";
+    case REMOTE_INCOMPATIBLE: return "incompatible";
+    case REMOTE_ERROR: return "error";
+    default: return "not_checked";
+    }
+}
+
+/* Record the server image's identity when its descriptor is well formed,
+ * even if it is not for this panel, so the page can say what is there. */
+static void describe_image(auto_update_remote_t *info, const esp_app_desc_t *app)
+{
+    info->has_image = app->magic_word == ESP_APP_DESC_MAGIC_WORD &&
+        memchr(app->version, 0, sizeof(app->version)) &&
+        memchr(app->project_name, 0, sizeof(app->project_name));
+    if (!info->has_image) return;
+    strlcpy(info->version, app->version, sizeof(info->version));
+    strlcpy(info->project, app->project_name, sizeof(info->project));
+    memcpy(info->build, app->app_elf_sha256, sizeof(info->build));
+}
 
 void auto_update_read_url(char url[UPDATE_URL_CAP])
 {
@@ -97,22 +143,39 @@ bool auto_update_has_ca(void)
     return read_ca(NULL, &size) == ESP_OK && size > 0;
 }
 
-static bool valid_ca(const char *pem, size_t length)
+/*
+ * Accept exactly one CA certificate. Text before it (a UTF-8 BOM, or the
+ * subject=/issuer=/Bag Attributes lines some tools emit) is ignored;
+ * anything but whitespace after it is refused so a chain is never half-used.
+ * On success, start and cert_length delimit the certificate block (END line included).
+ */
+static const char *check_ca(const char *pem, size_t length, size_t *start, size_t *cert_length)
 {
     static const char begin[] = "-----BEGIN CERTIFICATE-----";
     static const char end[] = "-----END CERTIFICATE-----";
-    if (strlen(pem) != length || strncmp(pem, begin, sizeof(begin)-1)) return false;
-    const char *tail = strstr(pem, end);
-    if (!tail) return false;
-    tail += sizeof(end)-1;
-    while (isspace((unsigned char)*tail)) ++tail;
-    if (*tail) return false;
+    if (strlen(pem) != length) return "The file contains binary data. Choose a PEM (text) certificate.";
+    const char *head = strstr(pem, begin);
+    if (!head) return "No PEM certificate found. Choose a file containing -----BEGIN CERTIFICATE-----.";
+    const char *tail = strstr(head, end);
+    if (!tail) return "The certificate is incomplete: -----END CERTIFICATE----- is missing.";
+    tail += sizeof(end) - 1;
+    const char *rest = tail;
+    while (isspace((unsigned char)*rest)) ++rest;
+    if (*rest) return "Upload only the CA certificate, not a chain or bundle.";
+    *start = (size_t)(head - pem);
+    *cert_length = (size_t)(tail - head);
     mbedtls_x509_crt crt;
     mbedtls_x509_crt_init(&crt);
-    bool valid = mbedtls_x509_crt_parse(&crt, (const unsigned char *)pem, length + 1) == 0 &&
-                 mbedtls_x509_crt_get_ca_istrue(&crt);
+    char saved = pem[*start + *cert_length];
+    ((char *)pem)[*start + *cert_length] = 0; /* parse only the block */
+    const char *problem = NULL;
+    if (mbedtls_x509_crt_parse(&crt, (const unsigned char *)head, *cert_length + 1) != 0)
+        problem = "The certificate could not be parsed.";
+    else if (!mbedtls_x509_crt_get_ca_istrue(&crt))
+        problem = "This is not a CA certificate (it lacks basicConstraints CA:TRUE). Upload the issuing CA instead.";
+    ((char *)pem)[*start + *cert_length] = saved;
     mbedtls_x509_crt_free(&crt);
-    return valid;
+    return problem;
 }
 
 esp_err_t auto_update_save_ca(httpd_req_t *req)
@@ -121,8 +184,9 @@ esp_err_t auto_update_save_ca(httpd_req_t *req)
     if (req->content_len > CA_PEM_MAX)
         return save_error(req, "400 Bad Request", "Choose a CA certificate of at most 4 KiB.");
     char *pem = NULL;
+    size_t cert_length = 0;
     if (req->content_len) {
-        pem = malloc(req->content_len + 1);
+        pem = malloc(req->content_len + 2); /* room for an added newline */
         if (!pem) return save_error(req, "503 Service Unavailable", "Not enough memory.");
         size_t received = 0;
         while (received < req->content_len) {
@@ -131,10 +195,21 @@ esp_err_t auto_update_save_ca(httpd_req_t *req)
             received += n;
         }
         pem[received] = 0;
-        if (received != req->content_len || !valid_ca(pem, received)) {
+        if (received != req->content_len) {
             free(pem);
-            return save_error(req, "400 Bad Request", "Choose a single PEM-encoded CA certificate.");
+            return save_error(req, "400 Bad Request", "The certificate upload was incomplete.");
         }
+        size_t start = 0;
+        const char *problem = check_ca(pem, received, &start, &cert_length);
+        if (problem) {
+            free(pem);
+            return save_error(req, "400 Bad Request", problem);
+        }
+        /* Store only the certificate block, followed by a newline and NUL. */
+        memmove(pem, pem + start, cert_length);
+        pem[cert_length] = '\n';
+        pem[cert_length + 1] = 0;
+        cert_length += 2;
     }
     if (!ota_update_acquire()) {
         free(pem);
@@ -143,7 +218,7 @@ esp_err_t auto_update_save_ca(httpd_req_t *req)
     nvs_handle_t nvs;
     esp_err_t err = nvs_open("panelcfg", NVS_READWRITE, &nvs);
     if (err == ESP_OK) {
-        err = pem ? nvs_set_blob(nvs, "ota_ca", pem, req->content_len + 1) : nvs_erase_key(nvs, "ota_ca");
+        err = pem ? nvs_set_blob(nvs, "ota_ca", pem, cert_length) : nvs_erase_key(nvs, "ota_ca");
         if (!pem && err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
         if (err == ESP_OK) err = nvs_commit(nvs);
         nvs_close(nvs);
@@ -193,11 +268,23 @@ static bool rejected_build(const esp_app_desc_t *candidate)
            memcmp(failed.app_elf_sha256, candidate->app_elf_sha256, sizeof(failed.app_elf_sha256)) == 0;
 }
 
-static esp_err_t download(esp_http_client_handle_t client, const esp_partition_t *slot)
+static esp_err_t download(esp_http_client_handle_t client, const esp_partition_t *slot,
+                          auto_update_remote_t *info)
 {
     int64_t length = esp_http_client_fetch_headers(client);
-    if (esp_http_client_get_status_code(client) != 200 ||
-        length < (int64_t)HEADER_BYTES || length > slot->size) return ESP_FAIL;
+    info->http_status = esp_http_client_get_status_code(client);
+    info->size = length;
+    if (info->http_status != 200) {
+        info->state = REMOTE_ERROR;
+        snprintf(info->detail, sizeof(info->detail), "Server returned HTTP %d", info->http_status);
+        return ESP_FAIL;
+    }
+    if (length < (int64_t)HEADER_BYTES || length > slot->size) {
+        info->state = REMOTE_ERROR;
+        snprintf(info->detail, sizeof(info->detail), length > slot->size ?
+                 "Image is larger than the update slot" : "Missing or invalid Content-Length");
+        return ESP_FAIL;
+    }
 
     unsigned char *buf = malloc(4096);
     if (!buf) return ESP_ERR_NO_MEM;
@@ -206,20 +293,38 @@ static esp_err_t download(esp_http_client_handle_t client, const esp_partition_t
     esp_err_t err = ESP_FAIL;
     while (count < HEADER_BYTES) {
         int n = esp_http_client_read(client, (char *)buf + count, HEADER_BYTES - count);
-        if (n <= 0) goto done;
+        if (n <= 0) {
+            info->state = REMOTE_ERROR;
+            snprintf(info->detail, sizeof(info->detail), "Download ended before the image header");
+            goto done;
+        }
         count += n;
     }
-    if (!ota_image_compatible(buf)) goto done;
     esp_app_desc_t candidate;
     memcpy(&candidate, buf + HEADER_BYTES - sizeof(candidate), sizeof(candidate));
-    if (!panel_version_newer(candidate.version, esp_app_get_description()->version) ||
-        rejected_build(&candidate)) {
+    describe_image(info, &candidate);
+    if (!ota_image_compatible(buf)) {
+        info->state = REMOTE_INCOMPATIBLE;
+        snprintf(info->detail, sizeof(info->detail), "Not an ESP32-S3 image for this panel");
+        goto done;
+    }
+    const char *installed = esp_app_get_description()->version;
+    if (!panel_version_newer(candidate.version, installed)) {
+        info->state = panel_version_newer(installed, candidate.version) ? REMOTE_OLDER : REMOTE_CURRENT;
+        err = ESP_OK;
+        goto done;
+    }
+    if (rejected_build(&candidate)) {
+        info->state = REMOTE_ROLLED_BACK;
+        snprintf(info->detail, sizeof(info->detail), "This build failed startup checks and was rolled back");
         err = ESP_OK;
         goto done;
     }
 
+    info->state = REMOTE_INSTALLING;
+    publish_remote(info);
     err = esp_ota_begin(slot, (size_t)length, &handle);
-    if (err != ESP_OK) goto done;
+    if (err != ESP_OK) goto install_failed;
     err = esp_ota_write(handle, buf, count);
     int64_t deadline = esp_timer_get_time() + 10LL * 60 * 1000000;
     while (err == ESP_OK && count < (size_t)length) {
@@ -234,14 +339,19 @@ static esp_err_t download(esp_http_client_handle_t client, const esp_partition_t
     }
     if (err != ESP_OK) {
         esp_ota_abort(handle);
-        goto done;
+        goto install_failed;
     }
     err = esp_ota_end(handle);
     if (err == ESP_OK) err = esp_ota_set_boot_partition(slot);
     if (err == ESP_OK) {
         ESP_LOGI(TAG, "Restarting into verified firmware %s", candidate.version);
         esp_restart();
+        goto done;
     }
+install_failed:
+    info->state = REMOTE_ERROR;
+    snprintf(info->detail, sizeof(info->detail), "Install of %s failed: %s",
+             candidate.version, esp_err_to_name(err));
 done:
     free(buf);
     return err;
@@ -249,19 +359,31 @@ done:
 
 static void check_source(void)
 {
+    auto_update_remote_t info = {.size = -1};
     char url[UPDATE_URL_CAP];
     auto_update_read_url(url);
-    if (!url[0]) return;
+    if (!url[0]) {
+        info.state = REMOTE_DISABLED;
+        info.checked_us = esp_timer_get_time();
+        publish_remote(&info);
+        return;
+    }
     const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
     const esp_partition_t *running = esp_ota_get_running_partition();
-    if (!running || !slot || slot->address == running->address) return;
+    esp_err_t err = ESP_OK;
     char *pem = NULL;
-    size_t pem_size;
-    esp_err_t err = read_ca(&pem, &pem_size);
+    size_t pem_size = 0;
+    if (!running || !slot || slot->address == running->address) {
+        info.state = REMOTE_ERROR;
+        snprintf(info.detail, sizeof(info.detail), "No inactive OTA slot");
+        goto out;
+    }
+    err = read_ca(&pem, &pem_size);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Could not load update certificate: %s", esp_err_to_name(err));
-        free(pem);
-        return;
+        info.state = REMOTE_ERROR;
+        snprintf(info.detail, sizeof(info.detail), "Could not load the uploaded CA certificate");
+        goto out;
     }
     esp_http_client_config_t config = {
         .url = url, .cert_pem = pem, .cert_len = pem_size,
@@ -271,11 +393,35 @@ static void check_source(void)
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (client) {
         err = esp_http_client_open(client, 0);
-        if (err == ESP_OK) err = download(client, slot);
+        if (err == ESP_OK) err = download(client, slot, &info);
+        else {
+            info.state = REMOTE_ERROR;
+            snprintf(info.detail, sizeof(info.detail), "Could not connect over HTTPS: %s", esp_err_to_name(err));
+        }
         esp_http_client_cleanup(client);
-    } else err = ESP_ERR_NO_MEM;
-    free(pem);
+    } else {
+        err = ESP_ERR_NO_MEM;
+        info.state = REMOTE_ERROR;
+        snprintf(info.detail, sizeof(info.detail), "Not enough memory for HTTPS");
+    }
     if (err != ESP_OK) ESP_LOGW(TAG, "Update check failed: %s", esp_err_to_name(err));
+out:
+    free(pem);
+    if (err != ESP_OK && info.state == REMOTE_NOT_CHECKED) { /* no specific reason recorded */
+        info.state = REMOTE_ERROR;
+        snprintf(info.detail, sizeof(info.detail), "Update check failed: %s", esp_err_to_name(err));
+    }
+    info.checked_us = esp_timer_get_time();
+    publish_remote(&info);
+}
+
+/* Firmware page "Check now": run a check at the next update-task pass. */
+esp_err_t auto_update_check_now(httpd_req_t *req)
+{
+    if (!authorize_change(req)) return ESP_FAIL;
+    atomic_fetch_add(&source_revision, 1);
+    httpd_resp_set_status(req, "202 Accepted");
+    return httpd_resp_sendstr(req, "Checking");
 }
 
 static void update_task(void *arg)
@@ -295,7 +441,7 @@ static void update_task(void *arg)
             }
             ota_update_release();
         }
-        vTaskDelay(pdMS_TO_TICKS(10000));
+        vTaskDelay(pdMS_TO_TICKS(1000)); /* cheap: only checks when due */
     }
 }
 

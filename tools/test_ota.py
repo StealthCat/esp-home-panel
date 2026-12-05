@@ -85,6 +85,10 @@ static int esp_ota_set_boot_partition(const esp_partition_t *p){assert(p==&targe
 static int esp_ota_mark_app_valid_cancel_rollback(void){confirm_count++;if(!fail_confirm)ota_state=ESP_OTA_IMG_VALID;return fail_confirm;}
 static void esp_restart(void){reboots++;}
 #define pdMS_TO_TICKS(x) (x)
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(x) ((void)(x))
+#define portEXIT_CRITICAL(x) ((void)(x))
 static void vTaskDelay(int n){(void)n;}
 typedef void *esp_timer_handle_t;
 typedef struct {void (*callback)(void*);const char *name;} esp_timer_create_args_t;
@@ -181,14 +185,20 @@ static void candidate(const char *version){
 }
 static void test_pull_update(void){
  strlcpy(current.version,"1.9.9",sizeof(current.version));
- candidate("1.10.0");assert(download(&request,&target)==ESP_OK && written==sizeof(image) && reboots==1);
- candidate("1.9.9");assert(download(&request,&target)==ESP_OK && !begin_count && request.position==HEADER_BYTES);
- candidate("1.8.0");assert(download(&request,&target)==ESP_OK && !begin_count);
- candidate("2.0.0");invalid_build=true;assert(download(&request,&target)==ESP_OK && !begin_count);invalid_build=false;
- candidate("2.0.0");http_status=302;assert(download(&request,&target)!=ESP_OK && !begin_count);http_status=200;
- candidate("2.0.0");http_length=target.size+1;assert(download(&request,&target)!=ESP_OK && !begin_count);http_length=sizeof(image);
- candidate("2.0.0");read_chunk=4096;read_failure=-1;assert(download(&request,&target)!=ESP_OK && abort_count && !boot_count);
- candidate("2.0.0");fail_end=-1;assert(download(&request,&target)!=ESP_OK && !boot_count);
+ auto_update_remote_t info;
+#define DL() (info=(auto_update_remote_t){.size=-1},download(&request,&target,&info))
+ candidate("1.10.0");assert(DL()==ESP_OK && written==sizeof(image) && reboots==1 && info.state==REMOTE_INSTALLING && !strcmp(info.version,"1.10.0"));
+ candidate("1.9.9");assert(DL()==ESP_OK && !begin_count && request.position==HEADER_BYTES && info.state==REMOTE_CURRENT && info.has_image && info.http_status==200 && info.size==(long long)sizeof(image));
+ candidate("1.8.0");assert(DL()==ESP_OK && !begin_count && info.state==REMOTE_OLDER && !strcmp(info.version,"1.8.0"));
+ candidate("2.0.0");invalid_build=true;assert(DL()==ESP_OK && !begin_count && info.state==REMOTE_ROLLED_BACK);invalid_build=false;
+ candidate("2.0.0");http_status=302;assert(DL()!=ESP_OK && !begin_count && info.state==REMOTE_ERROR && info.http_status==302 && strstr(info.detail,"302"));http_status=200;
+ candidate("2.0.0");http_length=target.size+1;assert(DL()!=ESP_OK && !begin_count && info.state==REMOTE_ERROR && strstr(info.detail,"larger"));http_length=sizeof(image);
+ candidate("2.0.0");read_chunk=4096;read_failure=-1;assert(DL()!=ESP_OK && abort_count && !boot_count && info.state==REMOTE_ERROR && strstr(info.detail,"2.0.0"));
+ candidate("2.0.0");fail_end=-1;assert(DL()!=ESP_OK && !boot_count && info.state==REMOTE_ERROR);
+ /* A foreign image is described but never installed. */
+ candidate("3.0.0");{esp_app_desc_t other;memcpy(&other,image+HEADER_BYTES-sizeof(other),sizeof(other));strcpy(other.project_name,"someone_else");memcpy(image+HEADER_BYTES-sizeof(other),&other,sizeof(other));}
+ assert(DL()!=ESP_OK && !begin_count && info.state==REMOTE_INCOMPATIBLE && !strcmp(info.project,"someone_else") && !strcmp(info.version,"3.0.0"));
+ assert(!strcmp(auto_update_remote_state_name(REMOTE_OLDER),"older") && !strcmp(auto_update_remote_state_name(REMOTE_NOT_CHECKED),"not_checked"));
  reset();const char *url="https://updates.example/panel.bin";request.body=(const unsigned char*)url;request.content_len=strlen(url);
  assert(auto_update_save(&request)==ESP_OK && !strcmp(stored_url,url));
  request.content_len=0;assert(auto_update_save(&request)==ESP_OK && !stored_url[0]);
@@ -198,6 +208,18 @@ static void test_pull_update(void){
  assert(auto_update_save_ca(&request)==ESP_OK && auto_update_has_ca());
  char *saved=NULL;size_t size=0;assert(read_ca(&saved,&size)==ESP_OK && size==strlen(pem)+1 && !strcmp(saved,pem));free(saved);
  request.position=0;request.content_len=12;assert(auto_update_save_ca(&request)==ESP_FAIL && auto_update_has_ca());
+ request.content_len=0;assert(auto_update_save_ca(&request)==ESP_OK && !auto_update_has_ca());
+ /* Leading text (BOM, openssl preamble) is dropped; only the block is stored. */
+ const char *noisy="\xef\xbb\xbfsubject=CN = Home CA\nissuer=CN = Home CA\n-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n\n";
+ request.body=(const unsigned char*)noisy;request.position=0;request.content_len=strlen(noisy);
+ assert(auto_update_save_ca(&request)==ESP_OK);
+ assert(read_ca(&saved,&size)==ESP_OK && !strcmp(saved,pem) && size==strlen(pem)+1);free(saved);
+ /* A chain or bundle is refused with a specific message. */
+ char chain[256];snprintf(chain,sizeof(chain),"%s%s",pem,pem);
+ request.body=(const unsigned char*)chain;request.position=0;request.content_len=strlen(chain);
+ assert(auto_update_save_ca(&request)==ESP_FAIL && status==400 && strstr(response,"chain"));
+ const char *none="hello";request.body=(const unsigned char*)none;request.position=0;request.content_len=5;
+ assert(auto_update_save_ca(&request)==ESP_FAIL && strstr(response,"No PEM"));
  request.content_len=0;assert(auto_update_save_ca(&request)==ESP_OK && !auto_update_has_ca());
  char hex[65];current.app_elf_sha256[0]=0x12;current.app_elf_sha256[31]=0xfe;
  firmware_build_id(&current,hex);assert(strlen(hex)==64 && !strncmp(hex,"12",2) && !strcmp(hex+62,"fe"));
@@ -215,6 +237,8 @@ int main(void){
  reset();upload();assert(status==200 && begin_count==1 && end_count==1 && boot_count==1 && reboots==1 && abort_count==0 && written==sizeof(image));
  reset();settings.admin_password[0]=0;assert(web_security_authorize(&request,false));
  reset();request.auth="Basic wrong";upload();assert(status==401 && !begin_count && !read_calls);
+ reset();assert(ota_update_acquire());request.auth="Basic wrong";upload();assert(status==401);ota_update_release();
+ reset();assert(ota_update_acquire());upload();assert(status==409 && !begin_count);ota_update_release();
  reset();settings.admin_password[0]=0;upload();assert(status==403 && !begin_count);
  reset();request.token="stale";upload();assert(status==403 && !begin_count);
  reset();request.type="multipart/form-data";upload();assert(status==415 && !begin_count);
@@ -233,7 +257,7 @@ int main(void){
  reset();read_chunk=4096;read_failure=-1;upload();assert(status==400 && abort_count==1 && !boot_count);
  reset();read_failure=HTTPD_SOCK_ERR_TIMEOUT;upload();assert(status==400 && !begin_count && read_calls==5);
  reset();read_chunk=4096;read_failure=HTTPD_SOCK_ERR_TIMEOUT;upload();assert(status==400 && abort_count==1 && !boot_count);
- reset();assert(ota_update_register(NULL)==0 && registered==5);
+ reset();assert(ota_update_register(NULL)==0 && registered==6);
  ota_state=ESP_OTA_IMG_PENDING_VERIFY;ota_update_boot_begin();assert(timer_started==1);
  now=29000000;ota_update_boot_poll(true);assert(confirm_count==0);
  now=31000000;ota_update_boot_poll(false);assert(confirm_count==0);
