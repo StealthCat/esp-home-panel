@@ -17,11 +17,17 @@ static inline bool panel_version_parse(const char *s, unsigned parts[3])
     return *s == '\0';
 }
 
-static inline bool panel_version_newer(const char *candidate, const char *installed)
+/* Validate both descriptors before deciding whether an update is available. */
+static inline bool panel_version_compare(const char *candidate, const char *installed, int *order)
 {
     unsigned a[3], b[3];
     if (!panel_version_parse(candidate, a) || !panel_version_parse(installed, b)) return false;
-    for (unsigned i = 0; i < 3; ++i)
-        if (a[i] != b[i]) return a[i] > b[i];
-    return false;
+    *order = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (a[i] != b[i]) {
+            *order = a[i] > b[i] ? 1 : -1;
+            break;
+        }
+    }
+    return true;
 }

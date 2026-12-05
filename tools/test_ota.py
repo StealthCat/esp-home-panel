@@ -149,7 +149,7 @@ static int nvs_commit(nvs_handle_t h){return ESP_OK;}
 static void nvs_close(nvs_handle_t h){}
 #define ESP_ERR_NVS_NOT_FOUND 201
 #define ESP_ERR_INVALID_SIZE 202
-static unsigned char ca_blob[4097];
+static unsigned char ca_blob[4098];
 static size_t ca_size;
 static int nvs_get_blob(nvs_handle_t h,const char *k,void *p,size_t *n){
  if(!ca_size)return ESP_ERR_NVS_NOT_FOUND;
@@ -189,6 +189,7 @@ static void test_pull_update(void){
 #define DL() (info=(auto_update_remote_t){.size=-1},download(&request,&target,&info))
  candidate("1.10.0");assert(DL()==ESP_OK && written==sizeof(image) && reboots==1 && info.state==REMOTE_INSTALLING && !strcmp(info.version,"1.10.0"));
  candidate("1.9.9");assert(DL()==ESP_OK && !begin_count && request.position==HEADER_BYTES && info.state==REMOTE_CURRENT && info.has_image && info.http_status==200 && info.size==(long long)sizeof(image));
+ candidate("legacy");assert(DL()!=ESP_OK && !begin_count && info.state==REMOTE_ERROR);
  candidate("1.8.0");assert(DL()==ESP_OK && !begin_count && info.state==REMOTE_OLDER && !strcmp(info.version,"1.8.0"));
  candidate("2.0.0");invalid_build=true;assert(DL()==ESP_OK && !begin_count && info.state==REMOTE_ROLLED_BACK);invalid_build=false;
  candidate("2.0.0");http_status=302;assert(DL()!=ESP_OK && !begin_count && info.state==REMOTE_ERROR && info.http_status==302 && strstr(info.detail,"302"));http_status=200;
@@ -214,6 +215,14 @@ static void test_pull_update(void){
  request.body=(const unsigned char*)noisy;request.position=0;request.content_len=strlen(noisy);
  assert(auto_update_save_ca(&request)==ESP_OK);
  assert(read_ca(&saved,&size)==ESP_OK && !strcmp(saved,pem) && size==strlen(pem)+1);free(saved);
+ /* A full-size PEM with no trailing newline still fits after normalization. */
+ char full[4097];const char *footer="-----END CERTIFICATE-----";
+ size_t prefix_len=strlen("-----BEGIN CERTIFICATE-----\nfixture\n");
+ memcpy(full,pem,prefix_len);memset(full+prefix_len,'A',4096-prefix_len);
+ memcpy(full+4096-strlen(footer),footer,strlen(footer));full[4096]=0;
+ request.body=(const unsigned char*)full;request.position=0;request.content_len=4096;
+ assert(auto_update_save_ca(&request)==ESP_OK);
+ assert(read_ca(&saved,&size)==ESP_OK && size==4098 && saved[4096]=='\n');free(saved);
  /* A chain or bundle is refused with a specific message. */
  char chain[256];snprintf(chain,sizeof(chain),"%s%s",pem,pem);
  request.body=(const unsigned char*)chain;request.position=0;request.content_len=strlen(chain);
@@ -226,12 +235,13 @@ static void test_pull_update(void){
 }
 static void upload(void){assert(firmware_upload(&request)==ESP_OK);}
 int main(void){
- assert(panel_version_newer("1.10.0","1.9.9"));
- assert(!panel_version_newer("1.0.0","1.0.0"));
- assert(!panel_version_newer("1.0.0","2.0.0"));
- assert(!panel_version_newer("1.0.65536","1.0.0"));
- assert(!panel_version_newer("1.00.1","1.0.0"));
- assert(!panel_version_newer("1.2.3-rc1","1.0.0"));
+ int order;
+ assert(panel_version_compare("1.10.0","1.9.9",&order) && order>0);
+ assert(panel_version_compare("1.0.0","1.0.0",&order) && order==0);
+ assert(panel_version_compare("1.0.0","2.0.0",&order) && order<0);
+ assert(!panel_version_compare("1.0.65536","1.0.0",&order));
+ assert(!panel_version_compare("1.00.1","1.0.0",&order));
+ assert(!panel_version_compare("1.2.3-rc1","1.0.0",&order));
  web_security_init();assert(strlen(web_security_token())==32);assert(!web_security_check_token("wrong"));
  test_pull_update();
  reset();upload();assert(status==200 && begin_count==1 && end_count==1 && boot_count==1 && reboots==1 && abort_count==0 && written==sizeof(image));

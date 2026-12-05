@@ -1,6 +1,6 @@
 # README screenshots
 
-These captures use the actual UI with deterministic host-fixture data, not live devices or accounts. Panel captures are 800 × 480 pixels. Browser captures use a 1280-pixel desktop viewport.
+These captures use the actual UI with deterministic host-fixture data, not live devices or accounts. Panel captures are 800 × 480 pixels. Browser captures use 1280-pixel desktop and 390-pixel mobile viewports.
 
 ## Panel UI
 
@@ -38,6 +38,8 @@ npx playwright install --with-deps chromium --only-shell
 node tools/test_settings_ui.js
 cp /tmp/panel-settings-check/display-1280.png docs/screenshots/settings-display.png
 cp /tmp/panel-settings-check/system-1280.png docs/screenshots/settings-system.png
+cp /tmp/panel-settings-check/firmware-1280.png docs/screenshots/firmware-desktop.png
+cp /tmp/panel-settings-check/firmware-390.png docs/screenshots/firmware-mobile.png
 ```
 
 The browser checks render HTML from `main/web_config.c` through `tools/render_web_config.py`, use fake network/settings data, and exercise desktop/mobile settings. The screenshot fixtures never contact a physical panel. Do not substitute captures containing real credentials or private network information.
