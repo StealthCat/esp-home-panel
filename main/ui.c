@@ -1304,7 +1304,11 @@ esp_err_t ui_start(esp_lcd_panel_handle_t panel, esp_lcd_touch_handle_t touch)
         .disp = s_disp,
         .handle = touch,
     };
-    ESP_RETURN_ON_FALSE(lvgl_port_add_touch(&touch_cfg), ESP_FAIL, TAG, "Failed to add touch input");
+    if (touch) {
+        ESP_RETURN_ON_FALSE(lvgl_port_add_touch(&touch_cfg), ESP_FAIL, TAG, "Failed to add touch input");
+    } else {
+        ESP_LOGW(TAG, "Starting without touch input; see the settings page for the hardware fault");
+    }
 #endif
 
     if (!lvgl_port_lock(0)) {

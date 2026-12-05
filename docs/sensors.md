@@ -43,6 +43,22 @@ Firmware treats a failed touch-controller read as "no touch" instead of restarti
 
 If the panel restarts or stays dark after connecting a sensor with the power off, check the serial monitor. `Brownout detector was triggered` means the 3.3 V rail cannot carry the extra load: power the sensor from a separate 3.3 V supply with a common ground. Report any other panic backtrace along with your hub model.
 
+### If the panel will not start with sensors connected
+
+From firmware 1.2.1 a misbehaving accessory no longer causes a reboot loop:
+
+- **Bus recovery at boot.** Before looking for the board's IO expander the firmware frees the bus. If a sensor that kept its power through a restart is still holding SDA low, up to nine clock pulses and a STOP release it. The probe is retried four times with short pauses, so an expander that is slow to come up after a supply dip is still found.
+- **The board type is remembered.** After the first successful start the panel stores whether it is a 7C-BOX or a Touch-LCD-7, outside the settings, so a reset keeps it. A 7C-BOX whose bus does not answer is reported as a bus fault, instead of being mistaken for the other board, whose I2C pins are this board's display lines.
+- **Faults keep the panel reachable.** If touch cannot be started after three attempts the screen runs without touch. If the IO expander or LCD cannot be started the screen stays off. Either way Wi-Fi, the settings page and firmware updates keep working. A red **Hardware problem** notice at the top of the settings page says what failed. Freshly installed firmware is still rolled back if the display does not start.
+- **Gentler start.** The backlight starts at no more than 20 % and ramps up to the configured level, so it does not draw its full current at the same moment as Wi-Fi and newly attached sensors.
+- **Restart reason.** The serial log prints `Last reset: …` at every boot. After a brownout, crash or watchdog reset the settings page also shows it.
+
+If the settings page shows a hardware problem, or the last restart was a brownout:
+
+1. Power the panel off, disconnect all sensors, and power it on. It should start normally.
+2. Check each sensor before reconnecting it. It must be powered from **3.3 V**, not 5 V. The C4001's switch must be set to **I2C**, not UART. Cables should be short.
+3. Reconnect sensors one at a time, with the power off each time, to find the one that disturbs the bus. If a sensor causes brownouts, give it its own 3.3 V supply with a common ground.
+
 ## Setup and Home Assistant
 
 1. Install this firmware, then open the panel's web settings.
