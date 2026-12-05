@@ -116,6 +116,22 @@ they use the same firmware image.
 
 ## 2. Install the bridge
 
+### Home Assistant OS: one-command installation
+
+For a standard HAOS configuration using the default `home/7c-panel` MQTT topic, open the **Terminal & SSH** app on the Home Assistant server. Run this command once for all panels sharing that topic:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/StealthCat/esp-home-panel/main/ha.sh | sh
+```
+
+The [installer](../ha.sh) enables the standard `packages` directory if needed, installs the bridge and its updater, then runs `ha core check`. A successful check restarts Home Assistant Core once. If the check fails, the installer restores the configuration it changed and exits before restarting.
+
+The updater tracks `home-assistant/esp_home_panel.yaml` on `main`. It checks at startup and every day at **03:07** in Home Assistant’s time zone. When the file changes, the updater backs up the previous copy to `/config/esp_panel_updater/previous-bridge.yaml`, installs the update, and reloads scripts and automations. An unchanged file skips the reload.
+
+To check immediately, open **Settings → Automations & scenes**, select **ESP Home Panel: update MQTT bridge from main**, and choose **Run actions**. Use the manual installation below for a custom package layout or local bridge edits (including a different `panel_base_topic`), since automatic updates replace the bridge YAML with the upstream copy.
+
+### Manual installation
+
 The file [`esp_home_panel.yaml`](esp_home_panel.yaml) is a Home Assistant
 package. Keep this underscore-only filename when copying it into your packages
 directory: `!include_dir_named` uses the filename as the package name. If an older
@@ -140,6 +156,10 @@ homeassistant:
 If you do not use packages, merge the `script:` and `automation:` sections
 from the bridge file into the corresponding Home Assistant configuration.
 
+Check the Home Assistant configuration, then restart Home Assistant or reload the affected YAML configuration.
+
+### MQTT topics
+
 The included bridge listens to:
 
 ```text
@@ -157,9 +177,6 @@ home/7c-panel/<panel-id>/...
 
 The bridge derives each individual panel's response topic from the incoming
 topic, so no per-panel Home Assistant configuration is required.
-
-Restart Home Assistant or reload the affected YAML configuration after
-installation.
 
 ## 3. Configure each panel
 
