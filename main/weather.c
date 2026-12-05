@@ -12,14 +12,21 @@
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 static weather_snapshot_t *s_weather;
-static portMUX_TYPE s_lock=portMUX_INITIALIZER_UNLOCKED;
+/* The snapshot is about 8 KB in PSRAM. A mutex, not a spinlock: copying it
+ * with interrupts disabled delays the RGB panel's bounce-buffer refills. */
+static SemaphoreHandle_t s_lock;
+static void lock(void){xSemaphoreTake(s_lock,portMAX_DELAY);}
+static void unlock(void){xSemaphoreGive(s_lock);}
 static bool s_started;
 bool weather_init(void)
 {
     if(s_weather)return true;
+    if(!s_lock)s_lock=xSemaphoreCreateMutex();
+    if(!s_lock)return false;
     s_weather=heap_caps_malloc(sizeof(*s_weather),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!s_weather)return false;
     weather_reset(s_weather);
@@ -29,13 +36,13 @@ bool weather_init(void)
 bool weather_copy(weather_snapshot_t *out)
 {
     if(!out||!s_weather)return false;
-    portENTER_CRITICAL(&s_lock);memcpy(out,s_weather,sizeof(*out));portEXIT_CRITICAL(&s_lock);return true;
+    lock();memcpy(out,s_weather,sizeof(*out));unlock();return true;
 }
 static void publish(weather_snapshot_t *next)
 {
-    portENTER_CRITICAL(&s_lock);
+    lock();
     next->revision=s_weather->revision+1;memcpy(s_weather,next,sizeof(*next));
-    portEXIT_CRITICAL(&s_lock);
+    unlock();
 }
 typedef struct {char *body;size_t used;int64_t deadline;unsigned retry_after;bool invalid;} response_t;
 static esp_err_t http_event(esp_http_client_event_t *event)
@@ -92,9 +99,9 @@ static void weather_task(void *argument)
     char *body=heap_caps_malloc(WEATHER_MAX_PAYLOAD+1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!cfg||!next||!body){
         free(cfg);free(next);free(body);
-        portENTER_CRITICAL(&s_lock);
+        lock();
         snprintf(s_weather->station_status,sizeof(s_weather->station_status),"Insufficient memory for weather client");++s_weather->revision;
-        portEXIT_CRITICAL(&s_lock);vTaskDelete(NULL);return;
+        unlock();vTaskDelete(NULL);return;
     }
     *cfg=*settings_get();
     char station[384],key[388],app[388],forecast_key[388],url[2048];
@@ -170,8 +177,8 @@ void weather_start(void)
     esp_log_level_set("HTTP_CLIENT",ESP_LOG_NONE);
     if(xTaskCreate(weather_task,"weather_https",8192,NULL,2,NULL)==pdPASS)s_started=true;
     else{
-        portENTER_CRITICAL(&s_lock);
+        lock();
         snprintf(s_weather->station_status,sizeof(s_weather->station_status),"Unable to start weather worker");++s_weather->revision;
-        portEXIT_CRITICAL(&s_lock);
+        unlock();
     }
 }

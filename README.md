@@ -82,7 +82,7 @@ Use a **full USB upload for the first installation** so the partition table and 
 6. Under **System**, set an administrator password, then save and restart.
 7. Reconnect to your normal network and open the panel's IP address or `http://<hostname>.local/`. Sign in as **`admin`** using the password you set.
 
-The setup AP also provides a fallback when Wi-Fi cannot connect. The serial log reports the AP/network address. mDNS availability depends on your network; use the IP address when `.local` does not resolve.
+The setup AP also provides a fallback when Wi-Fi cannot connect within 12 seconds of boot. It switches off as soon as the panel joins the configured network. Because the AP password is published, set an administrator password right after setup. The serial log reports the AP/network address. mDNS availability depends on your network; use the IP address when `.local` does not resolve.
 
 The settings server uses **HTTP**, including Basic authentication. Keep it on a trusted local network and do not expose it directly to the internet. See [administrator access and recovery](docs/firmware-updates.md#administrator-access).
 

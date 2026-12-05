@@ -58,6 +58,23 @@ static void start_sntp(void)
     esp_sntp_init();
 }
 
+/*
+ * The fallback setup AP uses a published password, and with no administrator
+ * password set the settings page is open. Never leave it running once the
+ * configured network works: it only exists to recover from a bad Wi-Fi setup.
+ */
+static void stop_config_ap(void)
+{
+    if (!s_config_ap_active) return;
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Unable to stop setup AP: %s", esp_err_to_name(err));
+        return;
+    }
+    s_config_ap_active = false;
+    ESP_LOGI(TAG, "Wi-Fi connected; setup access point stopped");
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     const panel_settings_t *settings = settings_get();
@@ -91,6 +108,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             xEventGroupSetBits(s_wifi_events, WIFI_CONNECTED_BIT);
         }
         ESP_LOGI(TAG, "Wi-Fi connected: %s", s_sta_ip);
+        stop_config_ap();
         start_sntp();
     }
 }
@@ -202,7 +220,10 @@ esp_err_t network_start(void)
 
     if (!(bits & WIFI_CONNECTED_BIT)) {
         ESP_LOGW(TAG, "Initial Wi-Fi connection timed out; enabling setup AP while reconnect continues");
-        return configure_config_ap(true);
+        err = configure_config_ap(true);
+        /* The station may have connected while the AP was being configured. */
+        if (err == ESP_OK && s_connected) stop_config_ap();
+        return err;
     }
 
     return ESP_OK;

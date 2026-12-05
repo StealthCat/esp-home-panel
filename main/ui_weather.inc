@@ -339,17 +339,31 @@ static void update_weather_view(void)
         lv_obj_invalidate(s_hour_chart);
     }
 }
+static bool pointer_pressed(void)
+{
+    for (lv_indev_t *dev = lv_indev_get_next(NULL); dev; dev = lv_indev_get_next(dev)) {
+        if (lv_indev_get_type(dev) == LV_INDEV_TYPE_POINTER &&
+            lv_indev_get_state(dev) == LV_INDEV_STATE_PRESSED) return true;
+    }
+    return false;
+}
+/* The only backlight controller: brightness, vacancy sleep and wake. */
 static void display_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
     const panel_settings_t *cfg = settings_get();
     int64_t now = esp_timer_get_time();
-    if (!s_display_policy.asleep && lv_display_get_inactive_time(s_disp) < 300)
+    /* Recent input, or a finger held down, extends the wake hold. */
+    if (!s_display_policy.asleep && (lv_display_get_inactive_time(s_disp) < 300 || pointer_pressed()))
         display_policy_touch(&s_display_policy, cfg, now);
     presence_reading_t presence = c4001_reading();
     ambient_light_reading_t light = sensors_ambient_light();
-    bool presence_valid = presence.available && now - presence.sampled_us < 3000000;
-    bool light_valid = light.available && now - light.sampled_us < ((int64_t)cfg->sensor_interval_seconds * 3 + 5) * 1000000;
+    /* Missing or stale readings never count as a vacant room or a lux value. */
+    bool presence_valid = cfg->presence_enabled && presence.available && presence.sampled_us > 0 &&
+        now >= presence.sampled_us && now - presence.sampled_us < 3000000;
+    bool light_valid = cfg->ambient_light_enabled && light.available && light.sampled_us > 0 &&
+        now >= light.sampled_us &&
+        now - light.sampled_us < ((int64_t)cfg->sensor_interval_seconds * 3 + 5) * 1000000;
     uint8_t brightness = display_policy_step(&s_display_policy, cfg, now, presence_valid, presence.occupied,
         light_valid, light.lux, board_7c_has_pwm_backlight());
     if (brightness == 0) lv_obj_remove_flag(s_wake_shield, LV_OBJ_FLAG_HIDDEN);

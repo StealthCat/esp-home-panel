@@ -81,4 +81,12 @@ for control in ('tapo', 'overhead'):
     assert "target_lux" in str(auto)
 assert 'sensor/illuminance/state' in str(package['script']['esp_home_panel_lux_hold'])
 assert "light.turn_on" in str(package['script']['esp_home_panel_lux_hold'])
+# Lux holds listen only to their own panel; the base topic is configurable once.
+hold = package['script']['esp_home_panel_lux_hold']['sequence'][0]['repeat']['sequence'][0]['wait_for_trigger']
+assert [t['topic'] for t in hold] == ['{{ base_topic }}/sensor/illuminance/state', '{{ base_topic }}/cmd/{{ control }}']
+assert all('+' not in t['topic'] for t in hold)
+assert automation['trigger_variables']['panel_base_topic'] == 'home/7c-panel'
+assert all(t['topic'].startswith('{{ panel_base_topic }}/') for t in automation['triggers'])
+# The panel cancels any hold left over from before a reboot on first connect.
+assert 'cancel_stale_light_auto();' in source and '"auto\\":false' in source
 print('Combined light power/brightness, auto lux-hold wiring and legacy HA commands passed')

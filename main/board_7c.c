@@ -48,9 +48,16 @@ esp_err_t board_7c_init(board_7c_handles_t *handles)
 #include "iox_monitor.h"
 #include "touch_guard.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 static const char *TAG = "board_7c";
+
+/* The IO expander output shadow is changed by the LVGL task (backlight) and
+ * the main loop (supply-dip restore). Serialize every read-modify-write. */
+static SemaphoreHandle_t s_iox_lock;
+static void iox_lock(void) { if (s_iox_lock) xSemaphoreTakeRecursive(s_iox_lock, portMAX_DELAY); }
+static void iox_unlock(void) { if (s_iox_lock) xSemaphoreGiveRecursive(s_iox_lock); }
 
 #define I2C_PORT            I2C_NUM_0
 #define I2C_FREQ_HZ         100000
@@ -159,7 +166,17 @@ static esp_err_t ch422g_write(i2c_master_dev_handle_t dev, uint8_t value)
     return i2c_master_transmit(dev, &value, 1, 100);
 }
 
+static esp_err_t iox_set_pin_locked(uint8_t pin, bool value);
+
 static esp_err_t iox_set_pin(uint8_t pin, bool value)
+{
+    iox_lock();
+    esp_err_t err = iox_set_pin_locked(pin, value);
+    iox_unlock();
+    return err;
+}
+
+static esp_err_t iox_set_pin_locked(uint8_t pin, bool value)
 {
     if (s_hw_profile == HW_PROFILE_7C_BOX) {
         if (pin > 15) {
@@ -274,7 +291,17 @@ static esp_err_t detect_and_init_i2c(void)
 
 bool board_7c_has_pwm_backlight(void) { return s_hw_profile == HW_PROFILE_7C_BOX; }
 
+static esp_err_t set_backlight_locked(uint8_t percent);
+
 esp_err_t board_7c_set_backlight(uint8_t percent)
+{
+    iox_lock();
+    esp_err_t err = set_backlight_locked(percent);
+    iox_unlock();
+    return err;
+}
+
+static esp_err_t set_backlight_locked(uint8_t percent)
 {
     if (s_hw_profile == HW_PROFILE_UNKNOWN) {
         return ESP_ERR_INVALID_STATE;
@@ -352,6 +379,7 @@ void board_7c_service(void)
     int64_t now = esp_timer_get_time();
     if (!iox_monitor_due(&s_box_monitor, now)) return;
 
+    iox_lock();
     uint8_t reg = BOX_IOX_REG_INPUT, raw[2] = { 0 };
     bool ok = i2c_master_transmit_receive(s_box_iox, &reg, 1, raw, sizeof(raw), 50) == ESP_OK;
     uint16_t levels = (uint16_t)raw[0] | ((uint16_t)raw[1] << 8);
@@ -360,12 +388,16 @@ void board_7c_service(void)
     if (!was_calibrated && s_box_monitor.calibrated) {
         ESP_LOGI(TAG, "IO expander readback check covers pins 0x%04X", s_box_monitor.verified);
     }
-    if (!repair) return;
+    if (!repair) {
+        iox_unlock();
+        return;
+    }
 
     ESP_LOGW(TAG, "IO expander lost its output state (driving 0x%04X, reads 0x%04X), "
              "likely a supply dip on the shared 3.3 V rail; restoring display and touch",
              s_box_output, levels);
     esp_err_t err = box_restore_iox();
+    iox_unlock();
     if (err != ESP_OK) ESP_LOGW(TAG, "IO expander restore incomplete: %s", esp_err_to_name(err));
 }
 
@@ -528,6 +560,8 @@ esp_err_t board_7c_init(board_7c_handles_t *handles)
     memset(handles, 0, sizeof(*handles));
 
     ESP_LOGI(TAG, "Initializing Waveshare 7-inch panel hardware");
+    if (!s_iox_lock) s_iox_lock = xSemaphoreCreateRecursiveMutex();
+    ESP_RETURN_ON_FALSE(s_iox_lock, ESP_ERR_NO_MEM, TAG, "IO expander lock allocation failed");
 
     ESP_RETURN_ON_ERROR(detect_and_init_i2c(), TAG, "Hardware profile / I2C init failed");
     ESP_RETURN_ON_ERROR(board_7c_set_backlight(0), TAG, "Backlight off failed");

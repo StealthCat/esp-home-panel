@@ -16,19 +16,40 @@ static const char *NAMESPACE = "panelcfg";
 static panel_settings_t *s_settings;
 static bool s_initialized;
 
+static panel_settings_t *alloc_settings(void)
+{
+    panel_settings_t *cfg = heap_caps_calloc(
+        1, sizeof(*cfg), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return cfg ? cfg : calloc(1, sizeof(*cfg));
+}
+
 static esp_err_t ensure_storage(void)
 {
     if (s_settings) {
         return ESP_OK;
     }
 
-    s_settings = heap_caps_calloc(
-        1, sizeof(*s_settings), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_settings) {
-        s_settings = calloc(1, sizeof(*s_settings));
-    }
-
+    s_settings = alloc_settings();
     return s_settings ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+/*
+ * Other tasks (MQTT, weather, LVGL, network events) read settings through the
+ * pointer settings_get() returns, without a lock. Never overwrite that struct
+ * in place after boot: publish a complete new copy with one pointer store.
+ * The previous copy is intentionally not freed because a reader may still
+ * hold it; every save or reset is followed by a reboot.
+ */
+static esp_err_t publish_settings(const panel_settings_t *cfg)
+{
+    panel_settings_t *fresh = alloc_settings();
+    if (!fresh) {
+        return ESP_ERR_NO_MEM;
+    }
+    *fresh = *cfg;
+    __atomic_store_n(&s_settings, fresh, __ATOMIC_RELEASE);
+    s_initialized = true;
+    return ESP_OK;
 }
 
 static uint8_t default_theme(void)
@@ -222,7 +243,7 @@ const panel_settings_t *settings_get(void)
         s_initialized = true;
     }
 
-    return s_settings;
+    return __atomic_load_n(&s_settings, __ATOMIC_ACQUIRE);
 }
 
 bool settings_valid_hostname(const char *hostname)
@@ -393,8 +414,7 @@ esp_err_t settings_save(const panel_settings_t *settings)
 
     err = nvs_commit(nvs);
     if (err == ESP_OK) {
-        *s_settings = clean;
-        s_initialized = true;
+        err = publish_settings(&clean);
     }
 
 out:
@@ -422,8 +442,9 @@ esp_err_t settings_reset(void)
     nvs_close(nvs);
 
     if (err == ESP_OK) {
-        load_defaults(s_settings);
-        s_initialized = true;
+        panel_settings_t defaults;
+        load_defaults(&defaults);
+        err = publish_settings(&defaults);
     }
 
     return err;
