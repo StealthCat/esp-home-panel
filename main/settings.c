@@ -121,6 +121,10 @@ static void load_defaults(panel_settings_t *cfg)
     cfg->weather_poll_minutes = 1;
     cfg->theme = default_theme();
     cfg->backlight_percent = CONFIG_PANEL_BACKLIGHT;
+    cfg->quiet_hours_enabled = 0;
+    cfg->quiet_idle_seconds = 30;
+    cfg->quiet_start_minute = 22 * 60;
+    cfg->quiet_end_minute = 7 * 60;
 }
 
 static void load_string(nvs_handle_t nvs, const char *key, char *dst, size_t dst_size)
@@ -226,6 +230,11 @@ esp_err_t settings_init(void)
     if (nvs_get_u8(nvs, "wx_forecast", &value) == ESP_OK && value <= 2) s_settings->weather_forecast = value;
     if (nvs_get_u8(nvs, "wx_units", &value) == ESP_OK && value <= 1) s_settings->weather_units = value;
     if (nvs_get_u8(nvs, "wx_poll", &value) == ESP_OK && value <= 30 && value >= 1) s_settings->weather_poll_minutes = value;
+    if (nvs_get_u8(nvs, "quiet_on", &value) == ESP_OK && value <= 1) s_settings->quiet_hours_enabled = value;
+    if (nvs_get_u8(nvs, "quiet_idle", &value) == ESP_OK && value >= 10) s_settings->quiet_idle_seconds = value;
+    uint16_t minute = 0;
+    if (nvs_get_u16(nvs, "quiet_start", &minute) == ESP_OK && minute < 1440) s_settings->quiet_start_minute = minute;
+    if (nvs_get_u16(nvs, "quiet_end", &minute) == ESP_OK && minute < 1440) s_settings->quiet_end_minute = minute;
     nvs_close(nvs);
     s_initialized = true;
     ESP_LOGI(TAG, "Loaded saved panel configuration");
@@ -298,6 +307,8 @@ esp_err_t settings_save(const panel_settings_t *settings)
     if (settings->weather_forecast > 2) return ESP_ERR_INVALID_ARG;
     if (settings->weather_units > 1) return ESP_ERR_INVALID_ARG;
     if (settings->weather_poll_minutes > 30 || settings->weather_poll_minutes < 1) return ESP_ERR_INVALID_ARG;
+    if (settings->quiet_hours_enabled > 1 || settings->quiet_idle_seconds < 10 ||
+        settings->quiet_start_minute >= 1440 || settings->quiet_end_minute >= 1440) return ESP_ERR_INVALID_ARG;
     panel_settings_t clean = *settings;
     clean.weather_station[127] = 0;
     clean.weather_api_key[128] = clean.weather_app_key[128] = clean.weather_forecast_key[128] = 0;
@@ -400,6 +411,14 @@ esp_err_t settings_save(const panel_settings_t *settings)
     err = nvs_set_u8(nvs, "wx_poll", clean.weather_poll_minutes);
     if (err != ESP_OK) goto out;
     err = nvs_set_u8(nvs, "theme", clean.theme);
+    if (err != ESP_OK) goto out;
+    err = nvs_set_u8(nvs, "quiet_on", clean.quiet_hours_enabled);
+    if (err != ESP_OK) goto out;
+    err = nvs_set_u8(nvs, "quiet_idle", clean.quiet_idle_seconds);
+    if (err != ESP_OK) goto out;
+    err = nvs_set_u16(nvs, "quiet_start", clean.quiet_start_minute);
+    if (err != ESP_OK) goto out;
+    err = nvs_set_u16(nvs, "quiet_end", clean.quiet_end_minute);
     if (err != ESP_OK) goto out;
 
     err = nvs_set_u8(nvs, "backlight", clean.backlight_percent);
