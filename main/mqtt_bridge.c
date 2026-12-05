@@ -950,7 +950,18 @@ esp_err_t mqtt_bridge_start(void)
     snprintf(s_client_id, sizeof(s_client_id), "esp-home-panel-%s", settings->panel_id);
 
     ESP_LOGI(TAG, "MQTT configuration:");
-    ESP_LOGI(TAG, "  broker URI          = %s", settings->mqtt_uri);
+    /* The log can be read from the web page: never print credentials that
+     * were embedded in the URI (scheme://user:password@host). */
+    const char *authority = strstr(settings->mqtt_uri, "://");
+    authority = authority ? authority + 3 : settings->mqtt_uri;
+    const char *path = strchr(authority, '/');
+    const char *at = strchr(authority, '@');
+    if (at && (!path || at < path)) {
+        ESP_LOGI(TAG, "  broker URI          = %.*s(credentials hidden)%s",
+                 (int)(authority - settings->mqtt_uri), settings->mqtt_uri, at);
+    } else {
+        ESP_LOGI(TAG, "  broker URI          = %s", settings->mqtt_uri);
+    }
     ESP_LOGI(TAG, "  username            = %s",
              settings->mqtt_username[0] ? settings->mqtt_username : "(none)");
     ESP_LOGI(TAG, "  client ID           = %s", s_client_id);
