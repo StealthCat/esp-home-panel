@@ -24,11 +24,21 @@ class HTTPSRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not newurl.startswith("https://"):
             raise ValueError("GitHub returned a non-HTTPS redirect")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and not newurl.startswith("https://api.github.com/"):
+            redirected.remove_header("Authorization")
+        return redirected
 
 
 def fetch(url, accept="application/vnd.github+json", limit=2 * 1024 * 1024):
-    request = Request(url, headers={"Accept": accept, "User-Agent": "esp-panel-publisher"})
+    headers = {"Accept": accept, "User-Agent": "esp-panel-publisher"}
+    # Optional: anonymous API calls share a small per-address rate limit (CI
+    # runners exhaust it). The token is sent only with release metadata
+    # requests; the firmware itself is always downloaded without credentials.
+    token = os.environ.get("ESP_PANEL_GITHUB_TOKEN", "")
+    if token and url.startswith("https://api.github.com/"):
+        headers["Authorization"] = f"Bearer {token}"
+    request = Request(url, headers=headers)
     with build_opener(HTTPSRedirect()).open(request, timeout=60) as response:
         data = response.read(limit + 1)
     if len(data) > limit:

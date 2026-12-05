@@ -11,6 +11,9 @@
 # setting. One copy of this package serves all panels below that prefix.
 #
 # The panel includes the configured Home Assistant entity_id in every command.
+# Anything that can publish to the broker can send such a command, so each
+# control only accepts its own entity domain: light.* for the two lights,
+# fan.* or switch.* for the fan, media_player.* for the speaker.
 # This bridge performs the Home Assistant action and publishes normalized state
 # back to the panel. State requests are also handled, allowing the panel to
 # refresh changes made elsewhere in Home Assistant.
@@ -104,7 +107,7 @@ script:
         description: ESP Home Panel MQTT base topic
     sequence:
       - choose:
-          - conditions: "{{ kind == 'tapo' and entity | length > 0 }}"
+          - conditions: "{{ kind == 'tapo' and entity.startswith('light.') }}"
             sequence:
               - variables:
                   rgb: "{{ state_attr(entity, 'rgb_color') or [255, 255, 255] }}"
@@ -125,7 +128,7 @@ script:
                   qos: 1
                   retain: true
 
-          - conditions: "{{ kind == 'overhead' and entity | length > 0 }}"
+          - conditions: "{{ kind == 'overhead' and entity.startswith('light.') }}"
             sequence:
               - variables:
                   brightness_pct: >-
@@ -142,7 +145,7 @@ script:
                   qos: 1
                   retain: true
 
-          - conditions: "{{ kind == 'fan' and entity | length > 0 }}"
+          - conditions: "{{ kind == 'fan' and entity.split('.')[0] in ['fan', 'switch'] }}"
             sequence:
               - action: mqtt.publish
                 data:
@@ -152,7 +155,7 @@ script:
                   qos: 1
                   retain: true
 
-          - conditions: "{{ kind == 'echo' and entity | length > 0 }}"
+          - conditions: "{{ kind == 'echo' and entity.startswith('media_player.') }}"
             sequence:
               - variables:
                   volume_pct: >-
@@ -220,7 +223,7 @@ automation:
 
     actions:
       - choose:
-          - conditions: "{{ trigger.id == 'command' and control == 'tapo' and entity | length > 0 }}"
+          - conditions: "{{ trigger.id == 'command' and control == 'tapo' and entity.startswith('light.') }}"
             sequence:
               - choose:
                   - conditions: >-
@@ -274,7 +277,7 @@ automation:
                   entity: "{{ entity }}"
                   base_topic: "{{ base_topic }}"
 
-          - conditions: "{{ trigger.id == 'command' and control == 'overhead' and entity | length > 0 }}"
+          - conditions: "{{ trigger.id == 'command' and control == 'overhead' and entity.startswith('light.') }}"
             sequence:
               - choose:
                   - conditions: >-
@@ -315,7 +318,7 @@ automation:
                   entity: "{{ entity }}"
                   base_topic: "{{ base_topic }}"
 
-          - conditions: "{{ trigger.id == 'command' and control == 'fan' and entity | length > 0 }}"
+          - conditions: "{{ trigger.id == 'command' and control == 'fan' and entity.split('.')[0] in ['fan', 'switch'] }}"
             sequence:
               - action: "{{ 'homeassistant.turn_on' if trigger.payload_json.on else 'homeassistant.turn_off' }}"
                 target:
@@ -328,7 +331,7 @@ automation:
                   entity: "{{ entity }}"
                   base_topic: "{{ base_topic }}"
 
-          - conditions: "{{ trigger.id == 'command' and control == 'echo' and entity | length > 0 }}"
+          - conditions: "{{ trigger.id == 'command' and control == 'echo' and entity.startswith('media_player.') }}"
             sequence:
               - choose:
                   - conditions: "{{ event_type == 'volume' }}"

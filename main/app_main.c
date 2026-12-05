@@ -13,11 +13,38 @@
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "nvs.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 static const char *TAG = "app";
+
+/*
+ * Whether the display started under the last confirmed firmware. New firmware
+ * must bring the display up to be confirmed, unless it was already down
+ * before the update: a panel with a board fault must stay updatable.
+ * Stored with the board profile, outside "panelcfg", so a settings reset keeps it.
+ */
+static bool display_worked_before(void)
+{
+    nvs_handle_t nvs;
+    uint8_t value = 1;
+    if (nvs_open("board", NVS_READONLY, &nvs) == ESP_OK) {
+        if (nvs_get_u8(nvs, "display_ok", &value) != ESP_OK) value = 1;
+        nvs_close(nvs);
+    }
+    return value != 0;
+}
+
+static void remember_display(bool ok)
+{
+    if (display_worked_before() == ok) return;
+    nvs_handle_t nvs;
+    if (nvs_open("board", NVS_READWRITE, &nvs) != ESP_OK) return;
+    if (nvs_set_u8(nvs, "display_ok", ok) == ESP_OK) nvs_commit(nvs);
+    nvs_close(nvs);
+}
 
 void app_main(void)
 {
@@ -58,6 +85,15 @@ void app_main(void)
         if (!display_ok) ESP_LOGE(TAG, "UI startup failed: %s", esp_err_to_name(err));
     }
 
+    /* Only confirmed firmware updates the record; a boot under test reads it. */
+    bool display_gate = display_ok;
+    if (!ota_update_boot_pending()) {
+        remember_display(display_ok);
+    } else if (!display_ok && !display_worked_before()) {
+        ESP_LOGW(TAG, "Display was already unavailable before this update; not required to confirm it");
+        display_gate = true;
+    }
+
     err = network_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Network startup failed: %s", esp_err_to_name(err));
@@ -79,9 +115,10 @@ void app_main(void)
     bool mqtt_started = false, mqtt_disabled = false;
     int64_t mqtt_retry_us = 0;
     while (true) {
-        /* New firmware is confirmed only if the display also came up, so a
-         * build that breaks the board still rolls back. */
-        ota_update_boot_poll(web_ready && display_ok);
+        /* New firmware is confirmed only if the display also came up (or was
+         * already down before the update), so a build that breaks the board
+         * still rolls back. */
+        ota_update_boot_poll(web_ready && display_gate);
         board_7c_service();
         sensors_poll();
         /* Backlight, sleep and wake are driven only by the LVGL display

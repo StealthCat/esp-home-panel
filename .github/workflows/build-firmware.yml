@@ -162,6 +162,9 @@ jobs:
       - name: Verify public download without credentials
         env:
           GH_TOKEN: ""
+          # Only for the release metadata request, which is rate limited per
+          # runner address when anonymous; the binary is fetched without it.
+          ESP_PANEL_GITHUB_TOKEN: ${{ github.token }}
         run: |
           for attempt in 1 2 3 4 5; do
             if python -c 'import os, sys; from pathlib import Path; sys.path.insert(0, "tools"); import publish_firmware as p; p.publish(Path(os.environ["RUNNER_TEMP"]) / "mirror" / "firmware.bin", os.getuid(), os.getgid())'; then exit 0; fi

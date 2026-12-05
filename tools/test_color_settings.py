@@ -129,7 +129,10 @@ const char *network_get_config_ap_ssid(void) {return "test";}
 const char *network_get_config_ap_password(void) {return "test";}
 static void post(const char *body) {
     char form[1024];
-    snprintf(form,sizeof(form),"csrf=test-csrf&panel_id=test&display_title=Home&mqtt_discovery_prefix=homeassistant&%s",body);
+    /* A panel without an administrator password refuses to save, so first
+     * saves carry one unless the test supplies its own. */
+    bool add_password=!settings_get()->admin_password[0]&&!strstr(body,"admin_password=");
+    snprintf(form,sizeof(form),"csrf=test-csrf&panel_id=test&display_title=Home&mqtt_discovery_prefix=homeassistant&%s%s",body,add_password?"&admin_password=good-password":"");
     httpd_req_t req={.content_len=strlen(form),.body=form};
     status=200;assert(save_handler(&req)==ESP_OK);
 }
@@ -183,6 +186,11 @@ int main(void) {
     assert(settings_reset()==ESP_OK);assert(settings_init()==ESP_OK);
     assert(!strcmp(settings_get()->hostname,"panel-010101"));
     post("admin_password=short");assert(status==400);
+    {   /* No password set and none supplied: nothing is stored. */
+        char form[]="csrf=test-csrf&panel_id=test&display_title=Home&mqtt_discovery_prefix=homeassistant&theme=2";
+        httpd_req_t open_save={.content_len=strlen(form),.body=form};int before=commits;
+        status=200;assert(save_handler(&open_save)==ESP_OK && status==400 && commits==before);
+    }
     post("admin_password=good-password");assert(status==200);
     assert(!strcmp(settings_get()->admin_password,"good-password"));
     assert(settings_init()==ESP_OK && !strcmp(settings_get()->admin_password,"good-password"));

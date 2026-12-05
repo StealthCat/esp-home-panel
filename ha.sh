@@ -16,7 +16,6 @@ main() {
     mkdir -p esp_panel_updater packages
     staging=$(mktemp -d ./esp_panel_updater/install.XXXXXX)
     trap 'rm -rf "$staging"' EXIT
-    url=https://raw.githubusercontent.com/StealthCat/esp-home-panel/main/home-assistant/esp_home_panel.yaml
 
     cat > "$staging/update.sh" <<'SCRIPT'
 #!/bin/sh
@@ -25,7 +24,17 @@ cd /config
 target=packages/esp_home_panel.yaml
 tmp=$(mktemp packages/.esp-panel-bridge.XXXXXX)
 trap 'rm -f "$tmp"' EXIT
-curl -fsSL --connect-timeout 8 --max-time 30 -o "$tmp" https://raw.githubusercontent.com/StealthCat/esp-home-panel/main/home-assistant/esp_home_panel.yaml
+# Follow published firmware releases, not the main branch: the bridge must
+# speak the protocol of released firmware, and main may be ahead of it.
+repo=StealthCat/esp-home-panel
+latest=$(curl -fsSLI --connect-timeout 8 --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest")
+tag=${latest##*/}
+case "$tag" in
+    v[0-9]*.[0-9]*.[0-9]*) ;;
+    *) echo "Could not determine the latest ESP Home Panel release." >&2; exit 1 ;;
+esac
+case "$tag" in *[!v0-9.]*) echo "Unexpected release tag." >&2; exit 1 ;; esac
+curl -fsSL --connect-timeout 8 --max-time 30 -o "$tmp" "https://raw.githubusercontent.com/$repo/$tag/home-assistant/esp_home_panel.yaml"
 if cmp -s "$tmp" "$target"; then echo unchanged; exit 0; fi
 python3 - "$tmp" <<'PY'
 from pathlib import Path
@@ -48,7 +57,7 @@ shell_command:
   update_esp_panel_bridge: /bin/sh /config/esp_panel_updater/update.sh
 automation:
   - id: esp_panel_bridge_update_from_main
-    alias: "ESP Home Panel: update MQTT bridge from main"
+    alias: "ESP Home Panel: update MQTT bridge from the latest release"
     mode: single
     triggers:
       - trigger: homeassistant
@@ -93,7 +102,16 @@ YAML
         exit 1
     fi
     if [ ! -f packages/esp_home_panel.yaml ]; then
-        curl -fsSL --max-time 30 -o "$staging/bridge.new" "$url"
+        # The same published release the updater will follow afterwards.
+        repo=StealthCat/esp-home-panel
+        latest=$(curl -fsSLI --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest")
+        tag=${latest##*/}
+        case "$tag" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "Could not determine the latest ESP Home Panel release." >&2; exit 1 ;;
+        esac
+        case "$tag" in *[!v0-9.]*) echo "Unexpected release tag." >&2; exit 1 ;; esac
+        curl -fsSL --max-time 30 -o "$staging/bridge.new" "https://raw.githubusercontent.com/$repo/$tag/home-assistant/esp_home_panel.yaml"
     fi
     if [ -f packages/esp_panel_bridge_updater.yaml ]; then
         cp -p packages/esp_panel_bridge_updater.yaml "$staging/updater.old"

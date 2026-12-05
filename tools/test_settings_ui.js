@@ -73,6 +73,10 @@ const output=process.env.PANEL_UI_OUTPUT||'/tmp/panel-settings-check';fs.mkdirSy
  assert.equal(await page.locator('#change-status').textContent(),'Unsaved changes');
  await page.locator('#tab-network').press('End');assert.equal(await page.locator('#tab-system').getAttribute('aria-selected'),'true');
  await page.locator('#tab-system').press('Home');assert.equal(await page.locator('#tab-network').getAttribute('aria-selected'),'true');
+ // A panel without an administrator password must be given one to save.
+ assert(await page.locator('[name=admin_password]').evaluate(i=>i.required));
+ await page.locator('#save-settings').click();assert.equal(await page.locator('#tab-system').getAttribute('aria-selected'),'true');assert.equal(sent,null);
+ await page.locator('[name=admin_password]').fill('good-password');
  // Invalid fields in other tabs must be revealed before native error focus.
  await page.evaluate(()=>{const i=document.querySelector('[name=display_title]');i.value='';i.dispatchEvent(new Event('input',{bubbles:true}));});
  await page.locator('#save-settings').click();assert.equal(await page.locator('#tab-display').getAttribute('aria-selected'),'true');assert.equal(sent,null);
@@ -107,7 +111,7 @@ const output=process.env.PANEL_UI_OUTPUT||'/tmp/panel-settings-check';fs.mkdirSy
  assert(await page.locator('[name=weather_provider]').isDisabled());
  assert(!(await page.locator('#weather-ambient-key').isVisible()));
  await page.goto('http://panel.test/#sensors');assert.equal(await page.locator('#tab-sensors').getAttribute('aria-selected'),'true');
- await page.locator('[name=presence_enabled]').selectOption('1');failSave=false;await page.locator('#save-settings').click();await page.getByRole('link',{name:'Reconnect to panel'}).waitFor();assert.equal(await page.locator('#change-status').textContent(),'Settings saved');assert(await page.locator('#save-settings').isDisabled());
+ await page.locator('[name=presence_enabled]').selectOption('1');await page.locator('[name=admin_password]').evaluate(i=>{i.value='good-password';});failSave=false;await page.locator('#save-settings').click();await page.getByRole('link',{name:'Reconnect to panel'}).waitFor();assert.equal(await page.locator('#change-status').textContent(),'Settings saved');assert(await page.locator('#save-settings').isDisabled());
  // Reboot bypasses settings validation, confirms unsaved edits, and posts only its token.
  await page.goto('http://panel.test/?reboot-test#display');
  await page.locator('[name=display_title]').fill('');

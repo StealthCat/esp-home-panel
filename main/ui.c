@@ -724,8 +724,17 @@ static lv_obj_t *create_colorwheel(lv_obj_t *parent)
     return canvas;
 }
 
+/* A drag reports a position on every input read. The knob follows each one,
+ * but commands are limited to a few per second, plus the final color on
+ * release, so Home Assistant is not flooded. */
+#define COLORWHEEL_PUBLISH_INTERVAL_US 250000
+
 static void colorwheel_cb(lv_event_t *e)
 {
+    static uint8_t rr, gg, bb;
+    static bool unsent;
+    static int64_t last_publish_us;
+
     if (s_syncing) return;
     discard_pending_ui(UI_PENDING_TAPO);
 
@@ -741,16 +750,23 @@ static void colorwheel_cb(lv_event_t *e)
     float dx = (float)(p.x - a.x1 - 52);
     float dy = (float)(p.y - a.y1 - 52);
     float dist = sqrtf(dx * dx + dy * dy);
-    if (dist > 49.0f) return;
+    if (dist <= 49.0f) {
+        float deg = atan2f(dy, dx) * 180.0f / (float)M_PI;
+        if (deg < 0) deg += 360.0f;
+        uint8_t sat = (uint8_t)lroundf((dist / 49.0f) * 100.0f);
+        hsv_to_rgb((uint16_t)deg, sat, 100, &rr, &gg, &bb);
 
-    float deg = atan2f(dy, dx) * 180.0f / (float)M_PI;
-    if (deg < 0) deg += 360.0f;
-    uint8_t sat = (uint8_t)lroundf((dist / 49.0f) * 100.0f);
-    uint8_t rr, gg, bb;
-    hsv_to_rgb((uint16_t)deg, sat, 100, &rr, &gg, &bb);
+        colorwheel_position_knob((uint16_t)deg, sat);
+        color_preset_set_selected(color_preset_match(rr, gg, bb));
+        unsent = true;
+    }
 
-    colorwheel_position_knob((uint16_t)deg, sat);
-    color_preset_set_selected(color_preset_match(rr, gg, bb));
+    /* A release outside the wheel still sends the last color picked. */
+    bool released = lv_event_get_code(e) == LV_EVENT_RELEASED;
+    int64_t now = esp_timer_get_time();
+    if (!unsent || (!released && now - last_publish_us < COLORWHEEL_PUBLISH_INTERVAL_US)) return;
+    unsent = false;
+    last_publish_us = now;
     mqtt_bridge_tapo_rgb(rr, gg, bb);
 }
 

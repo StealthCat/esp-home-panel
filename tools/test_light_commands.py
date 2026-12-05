@@ -87,6 +87,21 @@ assert [t['topic'] for t in hold] == ['{{ base_topic }}/sensor/illuminance/state
 assert all('+' not in t['topic'] for t in hold)
 assert automation['trigger_variables']['panel_base_topic'] == 'home/7c-panel'
 assert all(t['topic'].startswith('{{ panel_base_topic }}/') for t in automation['triggers'])
-# The panel cancels any hold left over from before a reboot on first connect.
-assert 'cancel_stale_light_auto();' in source and '"auto\\":false' in source
+# The panel re-sends its Auto state on every broker connection and Home
+# Assistant birth: this cancels holds left from before a reboot and restores
+# holds that a Home Assistant restart ended.
+assert source.count('resync_light_auto();') == 2 and '\\"auto\\":%s' in source
+# A command only reaches entities of its control's own domain: the payload
+# comes from MQTT, so it must not be able to switch arbitrary entities.
+def accepts(conditions, control, entity, kind=None):
+    return env.from_string(conditions).render(trigger={'id': 'command'}, control=control,
+                                              entity=entity, kind=kind).strip() == 'True'
+allowed = {'tapo': ['light.a'], 'overhead': ['light.a'], 'fan': ['fan.a', 'switch.a'], 'echo': ['media_player.a']}
+publishers = package['script']['esp_home_panel_publish_state']['sequence'][0]['choose']
+for control, good in allowed.items():
+    branch = next(b for b in branches if "control == '"+control+"'" in b['conditions'])
+    publisher = next(b for b in publishers if "kind == '"+control+"'" in b['conditions'])
+    for entity in ('light.a', 'fan.a', 'switch.a', 'media_player.a', 'automation.a', 'lock.a', 'light', ''):
+        assert accepts(branch['conditions'], control, entity) == (entity in good), (control, entity)
+        assert accepts(publisher['conditions'], control, entity, kind=control) == (entity in good), (control, entity)
 print('Combined light power/brightness, auto lux-hold wiring and legacy HA commands passed')

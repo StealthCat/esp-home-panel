@@ -325,11 +325,13 @@ int main(void){
  reset();read_failure=HTTPD_SOCK_ERR_TIMEOUT;upload();assert(status==400 && !begin_count && read_calls==5);
  reset();read_chunk=4096;read_failure=HTTPD_SOCK_ERR_TIMEOUT;upload();assert(status==400 && abort_count==1 && !boot_count);
  reset();assert(ota_update_register(NULL)==0 && registered==6);
- ota_state=ESP_OTA_IMG_PENDING_VERIFY;ota_update_boot_begin();assert(timer_started==1);
+ assert(!ota_update_boot_pending());
+ ota_state=ESP_OTA_IMG_PENDING_VERIFY;ota_update_boot_begin();assert(timer_started==1 && ota_update_boot_pending());
  now=29000000;ota_update_boot_poll(true);assert(confirm_count==0);
  now=31000000;ota_update_boot_poll(false);assert(confirm_count==0);
  fail_confirm=-1;ota_update_boot_poll(true);assert(s_pending_verify && !timer_stopped);
  fail_confirm=0;ota_update_boot_poll(true);assert(!s_pending_verify && timer_stopped==1 && ota_state==ESP_OTA_IMG_VALID);
+ assert(!ota_update_boot_pending());
  int confirms=confirm_count;ota_update_boot_poll(true);assert(confirm_count==confirms);
  boot_timeout(NULL);assert(reboots==1);
  puts("OTA authentication, CSRF, header/size checks, fragmented reads, failure cleanup, boot selection and rollback checks passed");
