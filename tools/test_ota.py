@@ -107,10 +107,62 @@ HARNESS = r'''
 static panel_settings_t settings;
 const panel_settings_t *settings_get(void){return &settings;}
 #include "web_security.c"
+#include "version_compare.h"
+#include "auto_update.h"
+
 #include "ota_update.c"
 const unsigned char firmware_html_start[] asm("_binary_firmware_html_start")="page";
 const unsigned char firmware_html_end[] asm("_binary_firmware_html_end")="";
 static unsigned char image[9000];
+/* Drive the production pull updater with a fragmented HTTP response. */
+typedef struct {const char *url,*cert_pem; size_t cert_len; void *crt_bundle_attach; int timeout_ms; bool disable_auto_redirect;} esp_http_client_config_t;
+typedef httpd_req_t *esp_http_client_handle_t;
+static int http_status=200;
+static int64_t http_length=sizeof(image);
+static bool invalid_build;
+#define esp_crt_bundle_attach NULL
+#define ESP_ERR_NO_MEM -2
+#define ESP_LOGW(...) ((void)0)
+#define pdPASS 1
+#define xTaskCreate(...) pdPASS
+static int64_t esp_http_client_fetch_headers(esp_http_client_handle_t c){return http_length;}
+static int esp_http_client_get_status_code(esp_http_client_handle_t c){return http_status;}
+static int esp_http_client_read(esp_http_client_handle_t c,char *buf,int n){return httpd_req_recv(c,buf,n);}
+static esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *c){return NULL;}
+static int esp_http_client_open(esp_http_client_handle_t c,int n){return ESP_OK;}
+static void esp_http_client_cleanup(esp_http_client_handle_t c){}
+static const esp_partition_t *esp_ota_get_last_invalid_partition(void){return invalid_build ? &target : NULL;}
+static int esp_ota_get_partition_description(const esp_partition_t *p,esp_app_desc_t *desc){*desc=current;return ESP_OK;}
+bool network_is_connected(void){return true;}
+typedef int nvs_handle_t;
+#define NVS_READONLY 0
+#define NVS_READWRITE 1
+static char stored_url[UPDATE_URL_CAP];
+static int nvs_open(const char *ns,int mode,nvs_handle_t *h){assert(!strcmp(ns,"panelcfg"));*h=1;return ESP_OK;}
+static int nvs_get_str(nvs_handle_t h,const char *key,char *s,size_t *n){strlcpy(s,stored_url,*n);return ESP_OK;}
+static int nvs_set_str(nvs_handle_t h,const char *key,const char *s){strlcpy(stored_url,s,sizeof(stored_url));return ESP_OK;}
+static int nvs_commit(nvs_handle_t h){return ESP_OK;}
+static void nvs_close(nvs_handle_t h){}
+#define ESP_ERR_NVS_NOT_FOUND 201
+#define ESP_ERR_INVALID_SIZE 202
+static unsigned char ca_blob[4097];
+static size_t ca_size;
+static int nvs_get_blob(nvs_handle_t h,const char *k,void *p,size_t *n){
+ if(!ca_size)return ESP_ERR_NVS_NOT_FOUND;
+ if(p){assert(*n>=ca_size);memcpy(p,ca_blob,ca_size);}*n=ca_size;return ESP_OK;
+}
+static int nvs_set_blob(nvs_handle_t h,const char *k,const void *p,size_t n){
+ assert(n<=sizeof(ca_blob));memcpy(ca_blob,p,n);ca_size=n;return ESP_OK;
+}
+static int nvs_erase_key(nvs_handle_t h,const char *k){ca_size=0;return ESP_OK;}
+typedef struct {int unused;} mbedtls_x509_crt;
+static void mbedtls_x509_crt_init(mbedtls_x509_crt *c){}
+static int mbedtls_x509_crt_parse(mbedtls_x509_crt *c,const unsigned char *p,size_t n){return strstr((const char*)p,"fixture")?0:-1;}
+static int mbedtls_x509_crt_get_ca_istrue(mbedtls_x509_crt *c){return 1;}
+static void mbedtls_x509_crt_free(mbedtls_x509_crt *c){}
+#define TAG auto_update_tag
+#include "auto_update.c"
+#undef TAG
 static httpd_req_t request;
 static void reset(void){
  memset(image,0,sizeof(image));esp_image_header_t h={.magic=ESP_IMAGE_HEADER_MAGIC,.segment_count=4,.chip_id=ESP_CHIP_ID_ESP32S3};
@@ -121,9 +173,45 @@ static void reset(void){
  fail_begin=fail_write=fail_end=fail_boot=read_failure=0;written=0;read_chunk=7;ota_state=ESP_OTA_IMG_VALID;now=0;
  target.address=0x720000;
 }
+static void candidate(const char *version){
+ reset();
+ esp_app_desc_t app=current;
+ strlcpy(app.version,version,sizeof(app.version));
+ memcpy(image+HEADER_BYTES-sizeof(app),&app,sizeof(app));
+}
+static void test_pull_update(void){
+ strlcpy(current.version,"1.9.9",sizeof(current.version));
+ candidate("1.10.0");assert(download(&request,&target)==ESP_OK && written==sizeof(image) && reboots==1);
+ candidate("1.9.9");assert(download(&request,&target)==ESP_OK && !begin_count && request.position==HEADER_BYTES);
+ candidate("1.8.0");assert(download(&request,&target)==ESP_OK && !begin_count);
+ candidate("2.0.0");invalid_build=true;assert(download(&request,&target)==ESP_OK && !begin_count);invalid_build=false;
+ candidate("2.0.0");http_status=302;assert(download(&request,&target)!=ESP_OK && !begin_count);http_status=200;
+ candidate("2.0.0");http_length=target.size+1;assert(download(&request,&target)!=ESP_OK && !begin_count);http_length=sizeof(image);
+ candidate("2.0.0");read_chunk=4096;read_failure=-1;assert(download(&request,&target)!=ESP_OK && abort_count && !boot_count);
+ candidate("2.0.0");fail_end=-1;assert(download(&request,&target)!=ESP_OK && !boot_count);
+ reset();const char *url="https://updates.example/panel.bin";request.body=(const unsigned char*)url;request.content_len=strlen(url);
+ assert(auto_update_save(&request)==ESP_OK && !strcmp(stored_url,url));
+ request.content_len=0;assert(auto_update_save(&request)==ESP_OK && !stored_url[0]);
+ assert(!valid_url("http://updates.example/panel.bin"));
+ const char *pem="-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n";
+ request.body=(const unsigned char*)pem;request.position=0;request.content_len=strlen(pem);
+ assert(auto_update_save_ca(&request)==ESP_OK && auto_update_has_ca());
+ char *saved=NULL;size_t size=0;assert(read_ca(&saved,&size)==ESP_OK && size==strlen(pem)+1 && !strcmp(saved,pem));free(saved);
+ request.position=0;request.content_len=12;assert(auto_update_save_ca(&request)==ESP_FAIL && auto_update_has_ca());
+ request.content_len=0;assert(auto_update_save_ca(&request)==ESP_OK && !auto_update_has_ca());
+ char hex[65];current.app_elf_sha256[0]=0x12;current.app_elf_sha256[31]=0xfe;
+ firmware_build_id(&current,hex);assert(strlen(hex)==64 && !strncmp(hex,"12",2) && !strcmp(hex+62,"fe"));
+}
 static void upload(void){assert(firmware_upload(&request)==ESP_OK);}
 int main(void){
+ assert(panel_version_newer("1.10.0","1.9.9"));
+ assert(!panel_version_newer("1.0.0","1.0.0"));
+ assert(!panel_version_newer("1.0.0","2.0.0"));
+ assert(!panel_version_newer("1.0.65536","1.0.0"));
+ assert(!panel_version_newer("1.00.1","1.0.0"));
+ assert(!panel_version_newer("1.2.3-rc1","1.0.0"));
  web_security_init();assert(strlen(web_security_token())==32);assert(!web_security_check_token("wrong"));
+ test_pull_update();
  reset();upload();assert(status==200 && begin_count==1 && end_count==1 && boot_count==1 && reboots==1 && abort_count==0 && written==sizeof(image));
  reset();settings.admin_password[0]=0;assert(web_security_authorize(&request,false));
  reset();request.auth="Basic wrong";upload();assert(status==401 && !begin_count && !read_calls);
@@ -145,7 +233,7 @@ int main(void){
  reset();read_chunk=4096;read_failure=-1;upload();assert(status==400 && abort_count==1 && !boot_count);
  reset();read_failure=HTTPD_SOCK_ERR_TIMEOUT;upload();assert(status==400 && !begin_count && read_calls==5);
  reset();read_chunk=4096;read_failure=HTTPD_SOCK_ERR_TIMEOUT;upload();assert(status==400 && abort_count==1 && !boot_count);
- reset();assert(ota_update_register(NULL)==0 && registered==3);
+ reset();assert(ota_update_register(NULL)==0 && registered==5);
  ota_state=ESP_OTA_IMG_PENDING_VERIFY;ota_update_boot_begin();assert(timer_started==1);
  now=29000000;ota_update_boot_poll(true);assert(confirm_count==0);
  now=31000000;ota_update_boot_poll(false);assert(confirm_count==0);
@@ -163,7 +251,7 @@ def main():
         (tmp/'stubs.h').write_text(STUBS)
         for name in ('esp_err.h','esp_http_server.h','esp_random.h','mbedtls/base64.h',
                      'cJSON.h','esp_app_desc.h','esp_app_format.h','esp_log.h','esp_ota_ops.h',
-                     'esp_system.h','esp_timer.h','freertos/FreeRTOS.h','freertos/task.h'):
+                     'esp_system.h','esp_timer.h','esp_crt_bundle.h','esp_http_client.h','nvs.h','mbedtls/x509_crt.h','freertos/FreeRTOS.h','freertos/task.h'):
             path=tmp/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('#include "stubs.h"\n')
         (tmp/'test.c').write_text(HARNESS)
         subprocess.run([os.environ.get('CC','cc'),'-std=gnu11','-Wall','-Wextra',

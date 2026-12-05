@@ -9,3 +9,5 @@
 7. Tag the verified commit and publish release notes describing changes, installation, known limitations and the corresponding source location.
 
 Documentation and host-rendered screenshots alone do not certify hardware behavior or complete a release. Repository visibility, tags and published releases are separate actions.
+
+Follow the [firmware version rules](../AGENTS.md). After hardware verification, publish the production application image to the stable HTTPS endpoint configured on your panels. See [automatic updates](firmware-updates.md#automatic-updates) for hosting requirements.
