@@ -243,6 +243,13 @@ static int mqtt_publish_logged(const char *topic,
     return msg_id;
 }
 
+/* For periodic repeats of an unchanged value. */
+static int mqtt_publish_quiet(const char *topic, const char *payload, int qos, int retain)
+{
+    if (!s_client || !topic) return -1;
+    return esp_mqtt_client_publish(s_client, topic, payload ? payload : "", 0, qos, retain);
+}
+
 static int mqtt_subscribe_logged(const char *topic, int qos)
 {
     if (!s_client || !topic) {
@@ -443,14 +450,32 @@ static void publish_ambient_light_discovery(const panel_settings_t *cfg)
     publish_ambient_light();
 }
 
-static void publish_presence(void)
+/* Occupancy state is repeated every second because Home Assistant expires it
+ * after five. Only changes are logged, and the retained availability is sent
+ * only when it changes: otherwise these two messages fill the device log.
+ * announce: send and log everything (new broker session, discovery). */
+static void publish_presence(bool announce)
 {
+    static int8_t last_occupied = -1, last_available = -1;
     const panel_settings_t *cfg = settings_get();
     if (!s_connected || !cfg || !cfg->presence_enabled) return;
     presence_reading_t reading = c4001_reading();
     bool available = reading.available && esp_timer_get_time() - reading.sampled_us <= 3000000;
-    if (available) mqtt_publish_logged(s_topic_presence, reading.occupied ? "ON" : "OFF", 1, 0);
-    mqtt_publish_logged(s_topic_presence_availability, available ? "online" : "offline", 1, 1);
+    if (available) {
+        const char *state = reading.occupied ? "ON" : "OFF";
+        if (announce || last_occupied != reading.occupied) {
+            mqtt_publish_logged(s_topic_presence, state, 1, 0);
+        } else {
+            mqtt_publish_quiet(s_topic_presence, state, 1, 0);
+        }
+        last_occupied = reading.occupied;
+    } else {
+        last_occupied = -1;
+    }
+    if (announce || last_available != available) {
+        mqtt_publish_logged(s_topic_presence_availability, available ? "online" : "offline", 1, 1);
+    }
+    last_available = available;
 }
 
 static void publish_presence_discovery(const panel_settings_t *cfg)
@@ -481,7 +506,7 @@ static void publish_presence_discovery(const panel_settings_t *cfg)
     }
     publish_discovery_json(s_discovery_presence_config, root);
     cJSON_Delete(root);
-    publish_presence();
+    publish_presence(true);
 }
 
 static void publish_home_assistant_discovery(void)
@@ -1019,7 +1044,7 @@ void mqtt_bridge_poll(void)
     const panel_settings_t *cfg = settings_get();
     if (cfg && cfg->presence_enabled &&
         (s_last_presence_publish_us == 0 || now - s_last_presence_publish_us >= 1000000)) {
-        publish_presence();
+        publish_presence(false);
         s_last_presence_publish_us = now;
     }
     if (cfg && cfg->ambient_light_enabled &&
