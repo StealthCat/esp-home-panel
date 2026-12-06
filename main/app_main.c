@@ -119,7 +119,16 @@ void app_main(void)
     weather_start();
     bool mqtt_started = false, mqtt_disabled = false;
     int64_t mqtt_retry_us = 0;
+    int64_t loop_started_us = esp_timer_get_time();
     while (true) {
+        /* This loop polls the sensors and feeds MQTT; it should come round
+         * about five times a second. Say so when something held it up. */
+        int64_t loop_now_us = esp_timer_get_time();
+        if (loop_now_us - loop_started_us > 2000000) {
+            ESP_LOGW(TAG, "Main loop was held up for %d ms",
+                     (int)((loop_now_us - loop_started_us) / 1000));
+        }
+        loop_started_us = loop_now_us;
         /* New firmware is confirmed only if the display also came up (or was
          * already down before the update), so a build that breaks the board
          * still rolls back. */

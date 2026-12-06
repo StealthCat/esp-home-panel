@@ -175,7 +175,10 @@ void weather_start(void)
     if(s_started||!settings_get()->weather_enabled||!weather_init())return;
     /* Suppress client diagnostics that can contain credential-bearing paths. */
     esp_log_level_set("HTTP_CLIENT",ESP_LOG_NONE);
-    if(xTaskCreate(weather_task,"weather_https",8192,NULL,2,NULL)==pdPASS)s_started=true;
+    /* Same priority as the main loop (1), never higher: a TLS handshake is
+     * seconds of computation, and a busier task on the main loop's core would
+     * stop sensor polling and MQTT publishing for that long. */
+    if(xTaskCreate(weather_task,"weather_https",8192,NULL,1,NULL)==pdPASS)s_started=true;
     else{
         lock();
         snprintf(s_weather->station_status,sizeof(s_weather->station_status),"Unable to start weather worker");++s_weather->revision;

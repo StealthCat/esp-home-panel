@@ -3,6 +3,7 @@
 #include "board_i2c.h"
 #include "settings.h"
 #include "esp_timer.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 
 /* VEML7700 only: explicit opt-in avoids interpreting unrelated I2C devices.
@@ -14,6 +15,20 @@ static bool s_configured;
 static int64_t s_due_us;
 static ambient_light_reading_t s_reading;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
+static const char *TAG = "veml7700";
+static const char *s_status = "Waiting for first poll"; /* static strings only */
+
+const char *sensors_ambient_light_status(void) { return s_status; }
+
+/* Say why the sensor is unavailable, once per change, so the device log and
+ * the settings page can tell a wiring fault from a saturated reading. */
+static void set_status(const char *status, esp_err_t error)
+{
+    if (status == s_status) return;
+    s_status = status;
+    if (error != ESP_OK) ESP_LOGW(TAG, "Light sensor 0x10: %s (I2C %s)", status, esp_err_to_name(error));
+    else ESP_LOGI(TAG, "Light sensor 0x10: %s", status);
+}
 
 ambient_light_reading_t sensors_ambient_light(void)
 {
@@ -44,7 +59,10 @@ static void ambient_light_poll(void)
     if (now < s_due_us) return;
     s_due_us = now + (int64_t)cfg->sensor_interval_seconds * 1000000;
     i2c_master_bus_handle_t bus = board_7c_i2c_bus();
-    if (!bus) return;
+    if (!bus) {
+        set_status("I2C bus unavailable", ESP_OK);
+        return;
+    }
 
     if (!s_device) {
         i2c_device_config_t device = {
@@ -56,16 +74,22 @@ static void ambient_light_poll(void)
     }
     if (!s_configured) {
         /* Disable power saving and configure continuous ALS measurements. */
-        if (write_register(0x03, 0) != ESP_OK || write_register(0x00, 0x1000) != ESP_OK) {
+        esp_err_t err = write_register(0x03, 0);
+        if (err == ESP_OK) err = write_register(0x00, 0x1000);
+        if (err != ESP_OK) {
+            set_status("No I2C response: check wiring (VIN to 3.3 V, GND, SDA, SCL)", err);
             store_reading(false, 0, now);
             return;
         }
+        set_status("Sensor detected; measuring", ESP_OK);
         s_configured = true;
         s_due_us = now + 250000; /* integration tolerance + startup, no delay */
         return;
     }
     uint8_t reg = 0x04, bytes[2];
-    if (i2c_master_transmit_receive(s_device, &reg, 1, bytes, 2, 20) != ESP_OK) {
+    esp_err_t err = i2c_master_transmit_receive(s_device, &reg, 1, bytes, 2, 20);
+    if (err != ESP_OK) {
+        set_status("Sensor stopped answering", err);
         s_configured = false;
         store_reading(false, 0, now);
         return;
@@ -75,6 +99,7 @@ static void ambient_light_poll(void)
     if (lux > 1000.0f) {
         lux = (((6.0135e-13f * lux - 9.3924e-9f) * lux + 8.1488e-5f) * lux + 1.0023f) * lux;
     }
+    set_status(raw != UINT16_MAX ? "Sensor connected" : "Reading saturated (too bright for the sensor)", ESP_OK);
     /* Saturation is not a valid measurement. Retry on the normal schedule. */
     store_reading(raw != UINT16_MAX, lux, now);
 }

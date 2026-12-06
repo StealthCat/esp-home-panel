@@ -120,6 +120,7 @@ HARNESS = r'''
 static log_ring_t test_ring;
 size_t log_buffer_copy(char *out,size_t size) {return log_ring_read(&test_ring,out,size);}
 ambient_light_reading_t sensors_ambient_light(void) {return (ambient_light_reading_t){0};}
+const char *sensors_ambient_light_status(void) {return "Waiting for first poll";}
 presence_reading_t c4001_reading(void) {return (presence_reading_t){0};}
 presence_diagnostic_t c4001_diagnostic(void) {
     return (presence_diagnostic_t){.reason = "Waiting for first radar poll"};
@@ -156,6 +157,7 @@ int main(void) {
         httpd_req_t logs={0};response[0]=0;assert(log_handler(&logs)==ESP_OK);
         assert(strstr(response,"ESP Home Panel 9.8.7\n") && strstr(response,"Uptime: 0d 00:00:10\n"));
         assert(strstr(response,"Last restart: power on\n") && strstr(response,"internal 123456 (lowest 65432)"));
+        assert(strstr(response,"Light sensor: disabled, Waiting for first poll\n"));
         assert(strstr(response,"Radar: disabled, address 0x2A, Waiting for first radar poll\n"));
         assert(strstr(response,"\nW (123) c4001: Radar 0x2A: no answer\n") && !strchr(response,'\033') && !strchr(response,'\r'));
         authorized=false;response[0]=0;assert(log_handler(&logs)==ESP_OK && !response[0]);authorized=true;

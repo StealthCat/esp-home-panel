@@ -697,6 +697,7 @@ static void update_task(void *arg)
 
 void auto_update_start(void)
 {
-    if (xTaskCreate(update_task, "auto_ota", 10240, NULL, 3, NULL) != pdPASS)
+    /* Main-loop priority, not higher: see weather_start(). */
+    if (xTaskCreate(update_task, "auto_ota", 10240, NULL, 1, NULL) != pdPASS)
         ESP_LOGE(TAG, "Could not start automatic firmware checks");
 }

@@ -362,7 +362,7 @@ static esp_err_t log_handler(httpd_req_t *req)
         "Free memory: internal %u (lowest %u), external %u bytes\n"
         "Network: %s, IP %s\n"
         "Hardware: %s\n"
-        "Light sensor: %s\n"
+        "Light sensor: %s, %s\n"
         "Radar: %s, address 0x%02X, %s",
         esp_app_get_description()->version,
         (long long)(uptime / 86400), (long long)(uptime / 3600 % 24),
@@ -375,6 +375,7 @@ static esp_err_t log_handler(httpd_req_t *req)
         network_get_sta_ip() ? network_get_sta_ip() : "none",
         problem && problem[0] ? problem : "no problem reported",
         !cfg->ambient_light_enabled ? "disabled" : light.available ? "reading" : "unavailable",
+        sensors_ambient_light_status(),
         cfg->presence_enabled ? "enabled" : "disabled", cfg->presence_address,
         radar.reason ? radar.reason : "");
     ESP_RETURN_ON_ERROR(send_chunk(req, head), TAG, "log header");
