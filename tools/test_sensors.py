@@ -59,8 +59,9 @@ int main(void) {
  cfg.ambient_light_enabled=1;no_bus=true;sensors_poll();assert(adds==0);
  no_bus=false;now=1000000;failed=true;sensors_poll();assert(!sensors_ambient_light().available);
  assert(warnings==1 && strstr(sensors_ambient_light_status(),"No I2C response"));
- now+=1000000;sensors_poll();assert(warnings==1);now-=1000000; /* an unchanged fault is logged once */
- failed=false;now=2000000;sensors_poll();assert(reads==0);
+
+ now=2000000;sensors_poll();assert(warnings==1); /* an unchanged fault is logged once */
+ failed=false;now=3000000;sensors_poll();assert(reads==0);
  now+=200000;sensors_poll();assert(reads==0); /* integration not complete */
  now+=50000;raw=100;sensors_poll();assert(reads==1);
  assert(sensors_ambient_light().available && fabsf(sensors_ambient_light().lux-53.76f)<0.01f);
