@@ -348,6 +348,33 @@ static const char *json_string(cJSON *root, const char *name)
     return item->valuestring;
 }
 
+/*
+ * Home Assistant answers every state poll with all four controls, changed or
+ * not. Remember what each control last reported so that only a change reaches
+ * the device log. The state is still applied every time.
+ */
+#define RX_STATE_SLOTS 4
+static struct { bool seen; int len; uint32_t hash; } s_rx_last[RX_STATE_SLOTS];
+static bool s_rx_repeat; /* the message being handled repeats the last one */
+
+static void rx_repeat_reset(void)
+{
+    memset(s_rx_last, 0, sizeof(s_rx_last));
+    s_rx_repeat = false;
+}
+
+static bool rx_state_repeats(int slot, const char *data, int len)
+{
+    if (slot < 0 || slot >= RX_STATE_SLOTS || !data || len < 0) return false;
+    uint32_t hash = 2166136261u; /* FNV-1a */
+    for (int i = 0; i < len; ++i) hash = (hash ^ (uint8_t)data[i]) * 16777619u;
+    bool repeat = s_rx_last[slot].seen && s_rx_last[slot].len == len && s_rx_last[slot].hash == hash;
+    s_rx_last[slot].seen = true;
+    s_rx_last[slot].len = len;
+    s_rx_last[slot].hash = hash;
+    return repeat;
+}
+
 static void handle_state_message(esp_mqtt_event_handle_t event)
 {
     cJSON *root = cJSON_ParseWithLength(event->data, event->data_len);
@@ -368,7 +395,7 @@ static void handle_state_message(esp_mqtt_event_handle_t event)
         uint8_t r = clamp_u8(json_int(root, "r", 255));
         uint8_t g = clamp_u8(json_int(root, "g", 255));
         uint8_t b = clamp_u8(json_int(root, "b", 255));
-        ESP_LOGI(TAG, "MQTT APPLY tapo on=%d brightness=%u rgb=%u,%u,%u",
+        if (!s_rx_repeat) ESP_LOGI(TAG, "MQTT APPLY tapo on=%d brightness=%u rgb=%u,%u,%u",
                  on, brightness, r, g, b);
         ui_apply_tapo_state(on, brightness, r, g, b);
     } else if (topic_equals(event, s_topic_state_overhead)) {
@@ -378,7 +405,7 @@ static void handle_state_message(esp_mqtt_event_handle_t event)
             cJSON_Delete(root);
             return;
         }
-        ESP_LOGI(TAG, "MQTT APPLY overhead on=%d brightness=%u", on, brightness);
+        if (!s_rx_repeat) ESP_LOGI(TAG, "MQTT APPLY overhead on=%d brightness=%u", on, brightness);
         ui_apply_overhead_state(on, brightness);
     } else if (topic_equals(event, s_topic_state_fan)) {
         bool on = json_bool(root, "on", false);
@@ -386,7 +413,7 @@ static void handle_state_message(esp_mqtt_event_handle_t event)
             cJSON_Delete(root);
             return;
         }
-        ESP_LOGI(TAG, "MQTT APPLY fan on=%d", on);
+        if (!s_rx_repeat) ESP_LOGI(TAG, "MQTT APPLY fan on=%d", on);
         ui_apply_fan_state(on);
     } else if (topic_equals(event, s_topic_state_echo)) {
         uint8_t volume = clamp_pct(json_int(root, "volume", 0));
@@ -399,7 +426,7 @@ static void handle_state_message(esp_mqtt_event_handle_t event)
         const char *title = json_string(root, "title");
         const char *artist = json_string(root, "artist");
         if (!artist[0]) artist = json_string(root, "author");
-        ESP_LOGI(TAG,
+        if (!s_rx_repeat) ESP_LOGI(TAG,
                  "MQTT APPLY alexa volume=%u muted=%d playing=%d title=\"%s\" artist=\"%s\"",
                  volume, muted, playing, title, artist);
         ui_apply_echo_state(volume, muted, playing, title, artist);
@@ -450,8 +477,12 @@ static void publish_discovery_json(const char *topic, cJSON *root)
     free(payload);
 }
 
-static void publish_ambient_light(void)
+/* Like occupancy: measurements repeat every interval and the retained
+ * availability rarely changes, so only an availability change is logged and
+ * sent. announce: send and log everything (new broker session, discovery). */
+static void publish_ambient_light(bool announce)
 {
+    static int8_t last_available = -1;
     const panel_settings_t *cfg = settings_get();
     if (!s_connected || !cfg || !cfg->ambient_light_enabled) return;
     ambient_light_reading_t reading = sensors_ambient_light();
@@ -462,9 +493,16 @@ static void publish_ambient_light(void)
         char value[32];
         snprintf(value, sizeof(value), "%.2f", (double)reading.lux);
         /* Unretained measurements prevent replay of stale lux after HA restart. */
-        mqtt_publish_logged(s_topic_lux, value, 1, 0);
+        if (announce || last_available != 1) {
+            mqtt_publish_logged(s_topic_lux, value, 1, 0);
+        } else {
+            mqtt_publish_quiet(s_topic_lux, value, 1, 0);
+        }
     }
-    mqtt_publish_logged(s_topic_lux_availability, available ? "online" : "offline", 1, 1);
+    if (announce || last_available != available) {
+        mqtt_publish_logged(s_topic_lux_availability, available ? "online" : "offline", 1, 1);
+    }
+    last_available = available;
 }
 
 static void publish_ambient_light_discovery(const panel_settings_t *cfg)
@@ -495,7 +533,7 @@ static void publish_ambient_light_discovery(const panel_settings_t *cfg)
     }
     publish_discovery_json(s_discovery_lux_config, root);
     cJSON_Delete(root);
-    publish_ambient_light();
+    publish_ambient_light(true);
 }
 
 /* Occupancy state is repeated every second because Home Assistant expires it
@@ -670,7 +708,8 @@ static void publish_home_assistant_discovery(void)
     }
 }
 
-static void publish_state_request(void)
+/* logged: false for the ten-second poll, which would otherwise fill the device log. */
+static void publish_state_request(bool logged)
 {
     if (!s_client || !s_connected || !s_topic_request_state) {
         return;
@@ -701,7 +740,11 @@ static void publish_state_request(void)
         return;
     }
 
-    mqtt_publish_logged(s_topic_request_state, payload, 1, 0);
+    if (logged) {
+        mqtt_publish_logged(s_topic_request_state, payload, 1, 0);
+    } else {
+        mqtt_publish_quiet(s_topic_request_state, payload, 1, 0);
+    }
     free(payload);
     s_last_state_request_us = esp_timer_get_time();
 }
@@ -819,18 +862,33 @@ char *mqtt_bridge_entity_page(unsigned offset)
 /* Route one complete message (never a fragment). */
 static void dispatch_data(esp_mqtt_event_handle_t event)
 {
-    if (topic_equals(event, s_topic_entity_page)) {
+    const char *state_topics[RX_STATE_SLOTS] = {
+        s_topic_state_tapo, s_topic_state_overhead, s_topic_state_fan, s_topic_state_echo,
+    };
+    s_rx_repeat = false;
+    for (int slot = 0; slot < RX_STATE_SLOTS; ++slot) {
+        if (topic_equals(event, state_topics[slot])) {
+            s_rx_repeat = rx_state_repeats(slot, event->data, event->data_len);
+            break;
+        }
+    }
+    /* The entity catalogue for the settings page is every entity in Home
+     * Assistant, a page at a time: none of it belongs in the device log. */
+    bool catalogue = topic_equals(event, s_topic_entity_page);
+    if (!s_rx_repeat && !catalogue) log_rx_event(event);
+
+    if (catalogue) {
         accept_entity_page(event);
     } else if (topic_equals(event, s_topic_ha_status)) {
         if (payload_equals(event, "online")) {
             ESP_LOGI(TAG, "Home Assistant MQTT birth received; republishing discovery");
             publish_home_assistant_discovery();
             resync_light_auto();
-            publish_state_request();
+            publish_state_request(true);
         }
     } else if (topic_equals(event, s_topic_refresh_command)) {
         ESP_LOGI(TAG, "Home Assistant refresh button requested state");
-        publish_state_request();
+        publish_state_request(true);
     } else {
         handle_state_message(event);
     }
@@ -916,6 +974,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 
     case MQTT_EVENT_CONNECTED:
         s_connected = true;
+        rx_repeat_reset(); /* log the first state of each control in a new session */
         ui_set_mqtt_online(true);
         ESP_LOGI(TAG, "MQTT EVENT connected session_present=%d client_id=\"%s\"",
                  event ? event->session_present : 0, s_client_id);
@@ -931,7 +990,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         mqtt_publish_logged(s_topic_availability, "online", 1, 1);
         publish_home_assistant_discovery();
         resync_light_auto();
-        publish_state_request();
+        publish_state_request(true);
         break;
 
     case MQTT_EVENT_DISCONNECTED:
@@ -949,11 +1008,11 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         break;
 
     case MQTT_EVENT_PUBLISHED:
-        ESP_LOGI(TAG, "MQTT EVENT published/acked msg_id=%d", event ? event->msg_id : -1);
+        ESP_LOGD(TAG, "MQTT EVENT published/acked msg_id=%d", event ? event->msg_id : -1);
         break;
 
     case MQTT_EVENT_DATA:
-        log_rx_event(event);
+        /* Logged in dispatch_data, once per whole message. */
         handle_data_event(event);
         break;
 
@@ -1155,7 +1214,7 @@ void mqtt_bridge_poll(void)
     if (cfg && cfg->ambient_light_enabled &&
         (s_last_sensor_publish_us == 0 || now - s_last_sensor_publish_us >=
          (int64_t)cfg->sensor_interval_seconds * 1000000)) {
-        publish_ambient_light();
+        publish_ambient_light(false);
         s_last_sensor_publish_us = now;
     }
 
@@ -1164,14 +1223,14 @@ void mqtt_bridge_poll(void)
             ESP_LOGI(TAG, "MQTT requesting post-command state reconciliation");
             /* Keep asking while a change is still unconfirmed. */
             s_state_refresh_due_us = state_hold_active() ? now + STATE_REFRESH_DELAY_US : 0;
-            publish_state_request();
+            publish_state_request(true);
         }
         return;
     }
 
     if (s_last_state_request_us == 0 ||
         now - s_last_state_request_us >= 10LL * 1000LL * 1000LL) {
-        publish_state_request();
+        publish_state_request(false);
     }
 }
 
