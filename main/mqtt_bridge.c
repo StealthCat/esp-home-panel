@@ -63,10 +63,29 @@ typedef enum {
     CONTROL_COUNT,
 } control_id_t;
 
-#define STATE_HOLDOFF_US      (900LL * 1000LL)
+/*
+ * A touched control shows its new value at once. Home Assistant's view lags:
+ * a light or speaker can take seconds to report the change, and until then
+ * every state message still carries the old value. Such messages must not
+ * snap the control back.
+ *
+ * After a local command, state for that control is ignored until it agrees
+ * with what was commanded (confirmed) or STATE_HOLD_MAX_US has passed (the
+ * command did not take effect: show the truth). Everything is ignored for the
+ * first STATE_HOLD_MIN_US, which also covers commands with nothing to compare
+ * (colour, next track). Meanwhile state is requested again at intervals.
+ */
+#define STATE_HOLD_MIN_US      (900LL * 1000LL)
+#define STATE_HOLD_MAX_US      (6000LL * 1000LL)
 #define STATE_REFRESH_DELAY_US (1200LL * 1000LL)
+#define STATE_LEVEL_TOLERANCE  2 /* percent: Home Assistant rounds via 0-255 */
 
-static int64_t s_state_hold_until_us[CONTROL_COUNT];
+typedef struct {
+    int64_t min_until_us, max_until_us;
+    int on;    /* expected on/playing: 0, 1, or -1 for no expectation */
+    int level; /* expected brightness/volume percent, or -1 */
+} state_hold_t;
+static state_hold_t s_state_hold[CONTROL_COUNT];
 static int64_t s_state_refresh_due_us;
 
 static void note_local_command(control_id_t control)
@@ -76,32 +95,56 @@ static void note_local_command(control_id_t control)
     }
 
     int64_t now = esp_timer_get_time();
-    s_state_hold_until_us[control] = now + STATE_HOLDOFF_US;
+    s_state_hold[control] = (state_hold_t){
+        .min_until_us = now + STATE_HOLD_MIN_US, .max_until_us = now + STATE_HOLD_MIN_US,
+        .on = -1, .level = -1,
+    };
     s_state_refresh_due_us = now + STATE_REFRESH_DELAY_US;
-
-    ESP_LOGI(TAG,
-             "MQTT optimistic hold control=%d for %lld ms; refresh due in %lld ms",
-             (int)control,
-             STATE_HOLDOFF_US / 1000LL,
-             STATE_REFRESH_DELAY_US / 1000LL);
 }
 
-static bool state_update_is_held(control_id_t control, const char *topic)
+/* Call after note_local_command(): what Home Assistant should report once the
+ * command has taken effect. Pass -1 for a field the command does not set. */
+static void expect_state(control_id_t control, int on, int level)
+{
+    if (!s_connected || control < 0 || control >= CONTROL_COUNT) return;
+    s_state_hold[control].on = on;
+    s_state_hold[control].level = level;
+    s_state_hold[control].max_until_us = esp_timer_get_time() + STATE_HOLD_MAX_US;
+}
+
+static bool state_hold_active(void)
+{
+    int64_t now = esp_timer_get_time();
+    for (int i = 0; i < CONTROL_COUNT; ++i) {
+        if (now < s_state_hold[i].max_until_us) return true;
+    }
+    return false;
+}
+
+static bool state_update_is_held(control_id_t control, const char *topic, bool on, int level)
 {
     if (control < 0 || control >= CONTROL_COUNT) {
         return false;
     }
 
+    state_hold_t *hold = &s_state_hold[control];
     int64_t now = esp_timer_get_time();
-    if (now >= s_state_hold_until_us[control]) {
+    if (now >= hold->max_until_us) {
         return false;
     }
+    if (now >= hold->min_until_us) {
+        bool on_matches = hold->on < 0 || (hold->on != 0) == on;
+        /* A light that is off reports no meaningful brightness. */
+        bool level_matches = hold->level < 0 || hold->on == 0 ||
+            (level >= hold->level - STATE_LEVEL_TOLERANCE && level <= hold->level + STATE_LEVEL_TOLERANCE);
+        if (on_matches && level_matches) {
+            hold->max_until_us = 0; /* confirmed */
+            return false;
+        }
+    }
 
-    ESP_LOGI(TAG,
-             "MQTT state deferred during optimistic hold control=%d topic=%s remaining=%lld ms",
-             (int)control,
-             topic ? topic : "(unknown)",
-             (s_state_hold_until_us[control] - now) / 1000LL);
+    ESP_LOGI(TAG, "MQTT state ignored until the local change is confirmed: control=%d topic=%s remaining=%lld ms",
+             (int)control, topic ? topic : "(unknown)", (hold->max_until_us - now) / 1000LL);
     return true;
 }
 
@@ -311,12 +354,12 @@ static void handle_state_message(esp_mqtt_event_handle_t event)
     }
 
     if (topic_equals(event, s_topic_state_tapo)) {
-        if (state_update_is_held(CONTROL_TAPO, s_topic_state_tapo)) {
+        bool on = json_bool(root, "on", false);
+        uint8_t brightness = clamp_pct(json_int(root, "brightness", 0));
+        if (state_update_is_held(CONTROL_TAPO, s_topic_state_tapo, on, brightness)) {
             cJSON_Delete(root);
             return;
         }
-        bool on = json_bool(root, "on", false);
-        uint8_t brightness = clamp_pct(json_int(root, "brightness", 0));
         uint8_t r = clamp_u8(json_int(root, "r", 255));
         uint8_t g = clamp_u8(json_int(root, "g", 255));
         uint8_t b = clamp_u8(json_int(root, "b", 255));
@@ -324,30 +367,30 @@ static void handle_state_message(esp_mqtt_event_handle_t event)
                  on, brightness, r, g, b);
         ui_apply_tapo_state(on, brightness, r, g, b);
     } else if (topic_equals(event, s_topic_state_overhead)) {
-        if (state_update_is_held(CONTROL_OVERHEAD, s_topic_state_overhead)) {
+        bool on = json_bool(root, "on", false);
+        uint8_t brightness = clamp_pct(json_int(root, "brightness", 0));
+        if (state_update_is_held(CONTROL_OVERHEAD, s_topic_state_overhead, on, brightness)) {
             cJSON_Delete(root);
             return;
         }
-        bool on = json_bool(root, "on", false);
-        uint8_t brightness = clamp_pct(json_int(root, "brightness", 0));
         ESP_LOGI(TAG, "MQTT APPLY overhead on=%d brightness=%u", on, brightness);
         ui_apply_overhead_state(on, brightness);
     } else if (topic_equals(event, s_topic_state_fan)) {
-        if (state_update_is_held(CONTROL_FAN, s_topic_state_fan)) {
+        bool on = json_bool(root, "on", false);
+        if (state_update_is_held(CONTROL_FAN, s_topic_state_fan, on, -1)) {
             cJSON_Delete(root);
             return;
         }
-        bool on = json_bool(root, "on", false);
         ESP_LOGI(TAG, "MQTT APPLY fan on=%d", on);
         ui_apply_fan_state(on);
     } else if (topic_equals(event, s_topic_state_echo)) {
-        if (state_update_is_held(CONTROL_ALEXA, s_topic_state_echo)) {
-            cJSON_Delete(root);
-            return;
-        }
         uint8_t volume = clamp_pct(json_int(root, "volume", 0));
         bool muted = json_bool(root, "muted", false);
         bool playing = json_bool(root, "playing", false);
+        if (state_update_is_held(CONTROL_ALEXA, s_topic_state_echo, playing, volume)) {
+            cJSON_Delete(root);
+            return;
+        }
         const char *title = json_string(root, "title");
         const char *artist = json_string(root, "artist");
         if (!artist[0]) artist = json_string(root, "author");
@@ -1057,7 +1100,8 @@ void mqtt_bridge_poll(void)
     if (s_state_refresh_due_us > 0) {
         if (now >= s_state_refresh_due_us) {
             ESP_LOGI(TAG, "MQTT requesting post-command state reconciliation");
-            s_state_refresh_due_us = 0;
+            /* Keep asking while a change is still unconfirmed. */
+            s_state_refresh_due_us = state_hold_active() ? now + STATE_REFRESH_DELAY_US : 0;
             publish_state_request();
         }
         return;
@@ -1090,6 +1134,7 @@ bool mqtt_bridge_light_auto(bool strip, bool enabled, float lux_target)
 void mqtt_bridge_tapo_power(bool on)
 {
     note_local_command(CONTROL_TAPO);
+    expect_state(CONTROL_TAPO, on, -1);
     const panel_settings_t *settings = settings_get();
     publish_targeted_json(s_topic_cmd_tapo,
                           settings ? settings->ha_tapo_entity : NULL,
@@ -1100,6 +1145,7 @@ void mqtt_bridge_tapo_power(bool on)
 void mqtt_bridge_tapo_brightness(uint8_t percent)
 {
     note_local_command(CONTROL_TAPO);
+    expect_state(CONTROL_TAPO, percent > 0, clamp_pct(percent));
     char payload[72];
     snprintf(payload, sizeof(payload),
              "{\"event_type\":\"brightness\",\"on\":%s,\"brightness\":%u}",
@@ -1126,6 +1172,7 @@ void mqtt_bridge_tapo_rgb(uint8_t r, uint8_t g, uint8_t b)
 void mqtt_bridge_overhead_power(bool on)
 {
     note_local_command(CONTROL_OVERHEAD);
+    expect_state(CONTROL_OVERHEAD, on, -1);
     const panel_settings_t *settings = settings_get();
     publish_targeted_json(s_topic_cmd_overhead,
                           settings ? settings->ha_overhead_entity : NULL,
@@ -1136,6 +1183,7 @@ void mqtt_bridge_overhead_power(bool on)
 void mqtt_bridge_overhead_brightness(uint8_t percent)
 {
     note_local_command(CONTROL_OVERHEAD);
+    expect_state(CONTROL_OVERHEAD, percent > 0, clamp_pct(percent));
     char payload[72];
     snprintf(payload, sizeof(payload),
              "{\"event_type\":\"brightness\",\"on\":%s,\"brightness\":%u}",
@@ -1149,6 +1197,7 @@ void mqtt_bridge_overhead_brightness(uint8_t percent)
 void mqtt_bridge_fan_power(bool on)
 {
     note_local_command(CONTROL_FAN);
+    expect_state(CONTROL_FAN, on, -1);
     const panel_settings_t *settings = settings_get();
     publish_targeted_json(s_topic_cmd_fan,
                           settings ? settings->ha_fan_entity : NULL,
@@ -1159,6 +1208,7 @@ void mqtt_bridge_fan_power(bool on)
 void mqtt_bridge_echo_volume(uint8_t percent)
 {
     note_local_command(CONTROL_ALEXA);
+    expect_state(CONTROL_ALEXA, -1, clamp_pct(percent));
     char payload[64];
     snprintf(payload, sizeof(payload),
              "{\"event_type\":\"volume\",\"volume\":%u}",
@@ -1172,6 +1222,7 @@ void mqtt_bridge_echo_volume(uint8_t percent)
 void mqtt_bridge_echo_mute(bool muted, uint8_t target_volume)
 {
     note_local_command(CONTROL_ALEXA);
+    expect_state(CONTROL_ALEXA, -1, muted ? 0 : clamp_pct(target_volume));
 
     char payload[112];
     snprintf(payload, sizeof(payload),
@@ -1188,6 +1239,7 @@ void mqtt_bridge_echo_mute(bool muted, uint8_t target_volume)
 void mqtt_bridge_echo_play_pause(bool playing)
 {
     note_local_command(CONTROL_ALEXA);
+    expect_state(CONTROL_ALEXA, playing, -1);
 
     const panel_settings_t *settings = settings_get();
     publish_targeted_json(

@@ -223,13 +223,18 @@ the new track commands.
 Alexa mute is implemented as volume 0 / restore-volume instead of
 `media_player.volume_mute`, because Alexa media-player entities do not
 consistently expose a working mute service. Play/pause is sent as explicit
-`media_player.media_play` or `media_player.media_pause` actions.
+`media_player.media_play` or `media_player.media_pause` actions. An Echo from
+the Alexa Media Player integration can ignore `media_play` once a paused
+session has gone idle, so when it is still not playing three seconds after
+Play, the bridge also sends Alexa the custom command `resume`.
 
-The panel updates controls optimistically when touched. MQTT state messages
-received during the short Home Assistant round trip are temporarily ignored,
-then the panel requests a fresh state snapshot to reconcile with the real
-entity state. This prevents an old retained/state response from visually
-snapping a control back immediately after it is pressed.
+The panel updates controls optimistically when touched. State messages that
+disagree with the change just made are ignored until Home Assistant reports
+the new value (brightness and volume within 2 %), or for at most six seconds;
+while it waits the panel asks for a fresh state snapshot every 1.2 seconds.
+This prevents a slow device's old state from snapping a control back after it
+is pressed. If the change never takes effect, the control shows the real
+entity state after those six seconds.
 
 ## MQTT protocol
 

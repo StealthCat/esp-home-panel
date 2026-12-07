@@ -45,6 +45,7 @@ jobs:
           python tools/test_weather.py
           python tools/test_c4001.py
           python tools/test_console_stream.py
+          python tools/test_state_hold.py
           python tools/test_presence_mqtt.py
           python tools/test_light_commands.py
           python tools/test_mqtt_fragments.py
