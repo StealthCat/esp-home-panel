@@ -188,7 +188,7 @@ Under **MQTT**:
 2. Give every panel a unique Panel ID.
 3. Verify the displayed effective topic root.
 
-Under **Home Assistant targets**, choose the entities for that particular panel.
+Under **Home Assistant targets**, choose an entity from each dropdown and select **Save & restart**. The panel asks this bridge for compatible entities over MQTT when you open the Home Assistant tab. Select **Refresh entity list** to pick up changes. During initial setup or if the bridge is offline, choose **Enter entity ID…** to type the ID.
 
 | Panel control | Home Assistant target |
 | --- | --- |

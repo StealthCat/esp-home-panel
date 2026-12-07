@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "mqtt_client.h"
 #include "settings.h"
 #include "sensors.h"
@@ -37,6 +38,8 @@ static char *s_topic_cmd_echo;
 static char *s_topic_root;
 static char *s_topic_availability;
 static char *s_topic_request_state;
+static char *s_topic_entity_request;
+static char *s_topic_entity_page;
 static char *s_topic_refresh_command;
 
 static char *s_topic_presence;
@@ -244,6 +247,8 @@ static esp_err_t build_topics(const panel_settings_t *settings)
     MAKE_TOPIC(s_topic_lux, "/sensor/illuminance/state");
     MAKE_TOPIC(s_topic_lux_availability, "/sensor/illuminance/availability");
     MAKE_TOPIC(s_topic_availability, "/availability");
+    MAKE_TOPIC(s_topic_entity_request, "/request_entities");
+    MAKE_TOPIC(s_topic_entity_page, "/entity_page");
     MAKE_TOPIC(s_topic_request_state, "/request_state");
     MAKE_TOPIC(s_topic_refresh_command, "/control/refresh");
 
@@ -757,10 +762,66 @@ static void resync_light_auto(void)
     }
 }
 
+/* Only one HTTP handler requests a page at a time. MQTT delivery is asynchronous;
+ * match the request ID so delayed or duplicate replies cannot fill a later page. */
+static portMUX_TYPE s_entity_lock = portMUX_INITIALIZER_UNLOCKED;
+static unsigned s_entity_sequence, s_entity_waiting;
+static char *s_entity_reply;
+
+static void accept_entity_page(esp_mqtt_event_handle_t event)
+{
+    if (event->data_len <= 0 || event->data_len > 16384) return;
+    cJSON *page = cJSON_ParseWithLength(event->data, event->data_len);
+    const cJSON *id = cJSON_GetObjectItemCaseSensitive(page, "request");
+    if (cJSON_IsNumber(id) && id->valueint > 0 &&
+        cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(page, "entities"))) {
+        char *copy = alloc_string(event->data_len + 1);
+        if (copy) {
+            memcpy(copy, event->data, event->data_len);
+            copy[event->data_len] = 0;
+            portENTER_CRITICAL(&s_entity_lock);
+            if (s_entity_waiting == (unsigned)id->valueint && !s_entity_reply) {
+                s_entity_reply = copy;
+                copy = NULL;
+            }
+            portEXIT_CRITICAL(&s_entity_lock);
+            free(copy);
+        }
+    }
+    cJSON_Delete(page);
+}
+
+char *mqtt_bridge_entity_page(unsigned offset)
+{
+    if (!s_client || !s_connected || !s_topic_entity_request) return NULL;
+    if (++s_entity_sequence > 1000000000) s_entity_sequence = 1;
+    char payload[80];
+    snprintf(payload, sizeof(payload), "{\"request\":%u,\"offset\":%u}", s_entity_sequence, offset);
+    portENTER_CRITICAL(&s_entity_lock);
+    s_entity_waiting = s_entity_sequence;
+    portEXIT_CRITICAL(&s_entity_lock);
+    bool sent = esp_mqtt_client_enqueue(s_client, s_topic_entity_request, payload, 0, 1, 0, false) >= 0;
+    char *reply = NULL;
+    int64_t deadline = esp_timer_get_time() + 2500000;
+    for (;;) {
+        bool expired = esp_timer_get_time() >= deadline;
+        portENTER_CRITICAL(&s_entity_lock);
+        reply = s_entity_reply;
+        s_entity_reply = NULL;
+        bool done = reply || !sent || expired;
+        if (done) s_entity_waiting = 0;
+        portEXIT_CRITICAL(&s_entity_lock);
+        if (done) return reply;
+        vTaskDelay(pdMS_TO_TICKS(25));
+    }
+}
+
 /* Route one complete message (never a fragment). */
 static void dispatch_data(esp_mqtt_event_handle_t event)
 {
-    if (topic_equals(event, s_topic_ha_status)) {
+    if (topic_equals(event, s_topic_entity_page)) {
+        accept_entity_page(event);
+    } else if (topic_equals(event, s_topic_ha_status)) {
         if (payload_equals(event, "online")) {
             ESP_LOGI(TAG, "Home Assistant MQTT birth received; republishing discovery");
             publish_home_assistant_discovery();
@@ -859,6 +920,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         ESP_LOGI(TAG, "MQTT EVENT connected session_present=%d client_id=\"%s\"",
                  event ? event->session_present : 0, s_client_id);
 
+        mqtt_subscribe_logged(s_topic_entity_page, 1);
         mqtt_subscribe_logged(s_topic_state_tapo, 1);
         mqtt_subscribe_logged(s_topic_state_overhead, 1);
         mqtt_subscribe_logged(s_topic_state_fan, 1);
