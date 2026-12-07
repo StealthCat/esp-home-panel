@@ -51,3 +51,9 @@ Enter the administrator password when prompted (most clients show it as you type
 - An administrator password must be set. A wrong password is refused after a two-second delay.
 - The password and the log are sent unencrypted, like the settings page. Use it on a trusted network and switch it off when you have finished troubleshooting.
 - Output is the same text as the serial console, without colour codes. A crash backtrace is not included.
+
+### Choosing Home Assistant targets
+
+Open the **Home Assistant** tab to load entity dropdowns over the configured MQTT connection. Light Strips and Main Lights list lights, Ceiling fan lists fans and switches, and Alexa lists media players. Options show the friendly name and entity ID. Select **Refresh entity list** after adding or renaming devices.
+
+The panel and the Home Assistant bridge must both support entity discovery. On HAOS you can run **ESP Home Panel: update MQTT bridge from main** to update the bridge immediately. Previously saved IDs remain selectable. **Enter entity ID…** also works during initial MQTT setup or when the bridge is offline. Apply changes with **Save & restart**.

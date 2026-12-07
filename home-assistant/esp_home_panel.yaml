@@ -194,13 +194,16 @@ automation:
       - trigger: mqtt
         topic: "{{ panel_base_topic }}/+/request_state"
         id: request_state
+      - trigger: mqtt
+        topic: "{{ panel_base_topic }}/+/request_entities"
+        id: request_entities
 
     variables:
       base_topic: >-
         {% if '/cmd/' in trigger.topic %}
           {{ trigger.topic.split('/cmd/')[0] }}
         {% else %}
-          {{ trigger.topic.rsplit('/request_state', 1)[0] }}
+          {{ trigger.topic.rsplit('/', 1)[0] }}
         {% endif %}
       control: >-
         {% if '/cmd/' in trigger.topic %}
@@ -410,6 +413,24 @@ automation:
                   entity: "{{ entity }}"
                   base_topic: "{{ base_topic }}"
 
+          - conditions: "{{ trigger.id == 'request_entities' }}"
+            sequence:
+              - action: mqtt.publish
+                data:
+                  topic: "{{ base_topic }}/entity_page"
+                  qos: 1
+                  retain: false
+                  payload: >-
+                    {% set items = (states.light | list + states.fan | list +
+                                    states.switch | list + states.media_player | list)
+                                   | sort(attribute='entity_id') %}
+                    {% set offset = [0, trigger.payload_json.offset | int(0)] | max %}
+                    {% set page = namespace(rows=[]) %}
+                    {% for item in items[offset:offset + 16] %}
+                      {% set page.rows = page.rows + [[item.entity_id, item.name[:64]]] %}
+                    {% endfor %}
+                    {{ dict(request=trigger.payload_json.request | int(0),
+                            entities=page.rows, more=offset + 16 < items | length) | to_json }}
           - conditions: "{{ trigger.id == 'request_state' }}"
             sequence:
               - action: script.esp_home_panel_publish_state

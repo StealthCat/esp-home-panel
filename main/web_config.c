@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "network.h"
+#include "mqtt_bridge.h"
 #include "network_identity.h"
 #include "settings.h"
 #include "sensors.h"
@@ -304,6 +305,28 @@ static esp_err_t send_chunk(httpd_req_t *req, const char *text)
 
 /* Read only: no bus activity in the HTTP server task. Sensor snapshots are
  * produced in the application polling loop, independently of MQTT. */
+static esp_err_t entity_page_handler(httpd_req_t *req)
+{
+    if (!web_security_authorize(req, false)) return ESP_OK;
+    char query[32], trailing;
+    unsigned offset;
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        sscanf(query, "offset=%u%c", &offset, &trailing) != 1 || offset > 1000000) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "Invalid offset");
+    }
+    char *page = mqtt_bridge_entity_page(offset);
+    if (!page) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "Entity list unavailable");
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_sendstr(req, page);
+    free(page);
+    return err;
+}
+
 static esp_err_t sensor_status_handler(httpd_req_t *req)
 {
     if (!web_security_authorize(req, false)) return ESP_OK;
@@ -700,8 +723,8 @@ static esp_err_t root_handler(httpd_req_t *req)
 
     ESP_ERROR_CHECK_WITHOUT_ABORT(send_chunk(req,
         "<section class='card full' data-tab='home-assistant'><h2>Home Assistant targets</h2>"
-        "<div class='hint'>Mosquitto transports MQTT messages but does not expose Home Assistant's entity registry. "
-        "Enter the entity IDs shown in Home Assistant. The included MQTT bridge automation translates panel commands into Home Assistant actions.</div>"));
+        "<div class='hint' id='entity-status' role='status'>Choose a Home Assistant entity or enter its ID.</div>"
+        "<button hidden class='secondary' id='entity-refresh' type='button'>Refresh entity list</button>"));
 
     snprintf(buf, sizeof(buf),
              "<div class='row'><div><label>Light Strips</label>"
@@ -1148,7 +1171,7 @@ esp_err_t web_config_start(void)
 
     web_security_init();
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 14;
+    config.max_uri_handlers = 15;
     config.stack_size = 12288;
     config.lru_purge_enable = true;
 
@@ -1179,6 +1202,10 @@ esp_err_t web_config_start(void)
         .handler = reboot_handler,
     };
 
+    const httpd_uri_t entity_page = {
+        .uri = "/api/ha-entities", .method = HTTP_GET, .handler = entity_page_handler,
+    };
+    ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &entity_page));
     const httpd_uri_t sensor_status = {
         .uri = "/api/sensors",
         .method = HTTP_GET,

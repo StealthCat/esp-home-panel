@@ -23,6 +23,7 @@ const output=process.env.PANEL_UI_OUTPUT||'/tmp/panel-settings-check';fs.mkdirSy
   const request=route.request(),url=new URL(request.url());
   if(url.pathname==='/reboot'){rebootRequest={method:request.method(),body:request.postData()};return route.fulfill({contentType:'text/html',body:'<h2>Panel rebooting</h2>'});}
   if(url.pathname==='/save'){sent=new URLSearchParams(request.postData());return route.fulfill({status:failSave?400:200,contentType:'text/html',body:failSave?'Invalid configuration':'<h2>Configuration saved</h2>'});}
+  if(url.pathname==='/api/ha-entities')return route.fulfill({json:{entities:[['light.kitchen','Kitchen'],['fan.office','Office fan'],['switch.ceiling','Ceiling relay'],['media_player.echo','Echo']],more:false}});
   if(url.pathname==='/firmware/status')return route.fulfill({json:firmwareStatus});
   return route.fulfill({contentType:'text/html',body:url.pathname==='/firmware'?firmware:html});
  });
@@ -34,6 +35,16 @@ const output=process.env.PANEL_UI_OUTPUT||'/tmp/panel-settings-check';fs.mkdirSy
  assert.equal(await page.locator('form form').count(),0);
  // All labelled controls have programmatic labels, including inactive tabs.
  assert.deepEqual(await page.locator('#settings-form input:not([type=hidden]),#settings-form select').evaluateAll(inputs=>inputs.filter(i=>!i.labels.length).map(i=>i.name)),[]);
+ await page.getByRole('tab',{name:'Home Assistant',exact:true}).click();
+ await page.locator('#ha_tapo_entity-picker option[value="light.kitchen"]').waitFor({state:'attached'});
+ assert.equal(await page.locator('#ha_tapo_entity-picker option[value="switch.ceiling"]').count(),0);
+ await page.locator('#ha_fan_entity-picker').selectOption('switch.ceiling');
+ assert.equal(await page.locator('[name=ha_fan_entity]').inputValue(),'switch.ceiling');
+ await page.locator('#ha_echo_entity-picker').selectOption('@manual');
+ await page.locator('[name=ha_echo_entity]').fill('media_player.custom');
+ assert.equal(await page.evaluate(()=>new FormData(document.getElementById('settings-form')).get('ha_echo_entity')),'media_player.custom');
+ await page.locator('#discard-settings').click();
+ assert.equal(await page.locator('#ha_fan_entity-picker').inputValue(),await page.locator('[name=ha_fan_entity]').inputValue());
  await page.getByRole('tab',{name:'Display',exact:true}).click();
  await page.locator('[name=display_title]').fill('Living room');
  await page.locator('[name=sleep_enabled]').selectOption('1');
