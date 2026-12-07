@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "mqtt_client.h"
 #include "settings.h"
 #include "sensors.h"
@@ -803,10 +804,11 @@ char *mqtt_bridge_entity_page(unsigned offset)
     char *reply = NULL;
     int64_t deadline = esp_timer_get_time() + 2500000;
     for (;;) {
+        bool expired = esp_timer_get_time() >= deadline;
         portENTER_CRITICAL(&s_entity_lock);
         reply = s_entity_reply;
         s_entity_reply = NULL;
-        bool done = reply || !sent || esp_timer_get_time() >= deadline;
+        bool done = reply || !sent || expired;
         if (done) s_entity_waiting = 0;
         portEXIT_CRITICAL(&s_entity_lock);
         if (done) return reply;

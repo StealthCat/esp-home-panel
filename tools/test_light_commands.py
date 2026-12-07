@@ -106,3 +106,18 @@ for control, good in allowed.items():
         assert accepts(branch['conditions'], control, entity) == (entity in good), (control, entity)
         assert accepts(publisher['conditions'], control, entity, kind=control) == (entity in good), (control, entity)
 print('Combined light power/brightness, auto lux-hold wiring and legacy HA commands passed')
+
+# Render the actual MQTT catalog response over a page boundary.
+catalog = next(b for b in branches if b['conditions'] == "{{ trigger.id == 'request_entities' }}")
+template = catalog['sequence'][0]['data']['payload']
+env.filters['to_json'] = json.dumps
+states = {domain: [] for domain in ('light', 'fan', 'switch', 'media_player')}
+for i in range(18):
+    states['light'].append({'entity_id': f'light.room_{i:02}', 'name': f'Room "{i}"'})
+for offset, expected, more in [(0, 16, True), (16, 2, False), (32, 0, False)]:
+    body = env.from_string(template).render(states=states, trigger={'payload_json': {'request': 9, 'offset': offset}})
+    result = json.loads(body)
+    assert result['request'] == 9 and result['more'] is more
+    assert len(result['entities']) == expected
+    if expected:
+        assert result['entities'][0] == [f'light.room_{offset:02}', f'Room "{offset}"']
