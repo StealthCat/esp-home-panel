@@ -23,6 +23,7 @@ static const char *s_topic_cmd_tapo="tapo", *s_topic_cmd_overhead="overhead";
 static panel_settings_t cfg;
 const panel_settings_t *settings_get(void){return &cfg;}
 static void note_local_command(int control){(void)control;}
+static void expect_state(int control,int on,int level){(void)control;(void)on;(void)level;}
 static unsigned clamp_pct(unsigned value){return value>100?100:value;}
 static void publish_targeted_json(const char *topic,const char *entity,const char *payload){
     (void)entity;printf("%s %s\n",topic,payload);

@@ -359,6 +359,30 @@ automation:
                       - action: media_player.media_play
                         target:
                           entity_id: "{{ entity }}"
+                        continue_on_error: true
+                      # An Echo drops its session some time after a pause, and
+                      # then ignores "play". Alexa Media Player entities accept
+                      # the spoken command instead: if playback has not started
+                      # after a few seconds, send "resume" as a custom command.
+                      - if:
+                          - condition: template
+                            value_template: "{{ entity in integration_entities('alexa_media') }}"
+                        then:
+                          - wait_template: "{{ is_state(entity, 'playing') }}"
+                            timeout:
+                              seconds: 3
+                            continue_on_timeout: true
+                          - if:
+                              - condition: template
+                                value_template: "{{ not is_state(entity, 'playing') }}"
+                            then:
+                              - action: media_player.play_media
+                                target:
+                                  entity_id: "{{ entity }}"
+                                data:
+                                  media_content_type: custom
+                                  media_content_id: resume
+                                continue_on_error: true
 
                   - conditions: "{{ event_type == 'play_pause' and not (trigger.payload_json.playing | bool) }}"
                     sequence:
