@@ -32,6 +32,7 @@ for hardware support and provider setup.
 The page starts with a summary (firmware version, uptime, last restart reason, free memory, network, hardware problem, sensor state) followed by the most recent console messages, oldest first. Reload the page to refresh it.
 
 - The log holds roughly the last 64 KB of messages; older lines are dropped.
+- Routine traffic is left out so the log keeps more history: the ten-second state poll, replies that repeat a control's last state, publish acknowledgements, repeated sensor readings and the entity lists fetched for the settings page. A state is logged when it changes and once after each broker connection.
 - It is kept in memory across restarts, crashes and watchdog resets, with a `===== restart: … =====` line marking each boot, so the messages leading up to a restart can still be read. A power cycle or brownout clears it.
 - A crash's register dump and backtrace are printed by the boot ROM path and are not captured; the restart reason and the lines before the crash are.
 - The log can contain network names, addresses and entity IDs. It never contains passwords or API keys.

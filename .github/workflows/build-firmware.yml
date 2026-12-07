@@ -49,6 +49,7 @@ jobs:
           python tools/test_presence_mqtt.py
           python tools/test_light_commands.py
           python tools/test_mqtt_fragments.py
+          python tools/test_mqtt_log_noise.py
           python tools/test_sensors.py
           python tools/test_touch_guard.py
           python tools/test_iox_monitor.py

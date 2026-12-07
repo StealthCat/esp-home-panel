@@ -1218,7 +1218,7 @@ static void pending_state_timer_cb(lv_timer_t *timer)
         s_syncing = false;
     }
 
-    ESP_LOGI(TAG, "UI APPLY pending state mask=0x%02lx",
+    ESP_LOGD(TAG, "UI APPLY pending state mask=0x%02lx",
              (unsigned long)pending.dirty);
 }
 
