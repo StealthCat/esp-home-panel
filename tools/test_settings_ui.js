@@ -38,6 +38,21 @@ const output=process.env.PANEL_UI_OUTPUT||'/tmp/panel-settings-check';fs.mkdirSy
  await page.getByRole('tab',{name:'Home Assistant',exact:true}).click();
  await page.locator('#ha_tapo_entity-picker option[value="light.kitchen"]').waitFor({state:'attached'});
  assert.equal(await page.locator('#ha_tapo_entity-picker option[value="switch.ceiling"]').count(),0);
+ // Each control lists only its own domains.
+ for(const [id,prefixes] of [['ha_tapo_entity',['light.']],['ha_overhead_entity',['light.']],['ha_fan_entity',['fan.','switch.']],['ha_echo_entity',['media_player.']]]){
+  const values=await page.locator('#'+id+'-picker option').evaluateAll(o=>o.map(x=>x.value).filter(v=>v&&v!=='@manual'));
+  assert(values.length>0&&values.every(v=>prefixes.some(p=>v.startsWith(p))),id+': '+values);
+ }
+ assert.equal(await page.locator('#ha_echo_entity-picker option[value="light.kitchen"]').count(),0);
+ assert.equal(await page.locator('#ha_fan_entity-picker option[value="media_player.echo"]').count(),0);
+ // A typed ID is held to the same domains.
+ await page.locator('#ha_echo_entity-picker').selectOption('@manual');
+ await page.locator('[name=ha_echo_entity]').fill('light.kitchen');
+ assert(!(await page.locator('[name=ha_echo_entity]').evaluate(i=>i.checkValidity())));
+ await page.locator('[name=ha_echo_entity]').fill('media_player.Bad Name');
+ assert(!(await page.locator('[name=ha_echo_entity]').evaluate(i=>i.checkValidity())));
+ await page.locator('[name=ha_echo_entity]').fill('');
+ assert(await page.locator('[name=ha_echo_entity]').evaluate(i=>i.checkValidity()));
  await page.locator('#ha_fan_entity-picker').selectOption('switch.ceiling');
  assert.equal(await page.locator('[name=ha_fan_entity]').inputValue(),'switch.ceiling');
  await page.locator('#ha_echo_entity-picker').selectOption('@manual');

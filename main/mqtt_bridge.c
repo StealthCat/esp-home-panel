@@ -843,7 +843,10 @@ char *mqtt_bridge_entity_page(unsigned offset)
     portENTER_CRITICAL(&s_entity_lock);
     s_entity_waiting = s_entity_sequence;
     portEXIT_CRITICAL(&s_entity_lock);
-    bool sent = esp_mqtt_client_enqueue(s_client, s_topic_entity_request, payload, 0, 1, 0, false) >= 0;
+    /* Publish from this task: a message that is only queued waits for the MQTT
+     * task to finish its one-second read poll, which made every page of a long
+     * entity list take over a second. */
+    bool sent = esp_mqtt_client_publish(s_client, s_topic_entity_request, payload, 0, 1, 0) >= 0;
     char *reply = NULL;
     int64_t deadline = esp_timer_get_time() + 2500000;
     for (;;) {

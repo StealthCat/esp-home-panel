@@ -30,6 +30,8 @@ static const char PAGE_FOOT[] =
 "  const input=form.elements[field],label=input.labels[0],select=document.createElement('select');\n"
 "  select.id=field+'-picker';label.htmlFor=select.id;input.setAttribute('aria-label',label.textContent+' entity ID');\n"
 "  const manualLabel=document.createElement('label');manualLabel.htmlFor=input.id;manualLabel.textContent='Custom entity ID';\n"
+"  // A typed ID must belong to this control's domains, as the dropdown options do.\n"
+"  input.pattern='('+domains.join('|')+')\\\\.[a-z0-9_]+';input.title='Use '+domains.map(d=>d+'.name').join(' or ')+' (lowercase letters, digits and underscores)';\n"
 "  input.before(select,manualLabel);\n"
 "  function fill(rows,manual=false){\n"
 "   const value=input.value,options=[new Option('Unassigned','')];\n"

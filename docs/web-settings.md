@@ -55,6 +55,6 @@ Enter the administrator password when prompted (most clients show it as you type
 
 ### Choosing Home Assistant targets
 
-Open the **Home Assistant** tab to load entity dropdowns over the configured MQTT connection. Light Strips and Main Lights list lights, Ceiling fan lists fans and switches, and Alexa lists media players. Options show the friendly name and entity ID. Select **Refresh entity list** after adding or renaming devices.
+Open the **Home Assistant** tab to load entity dropdowns over the configured MQTT connection. Light Strips and Main Lights list lights, Ceiling fan lists fans and switches, and Alexa lists media players. Options show the friendly name and entity ID. An ID typed under **Enter entity ID…** must use the same domains, for example `media_player.` for Alexa. Select **Refresh entity list** after adding or renaming devices.
 
 The panel and the Home Assistant bridge must both support entity discovery. On HAOS you can run **ESP Home Panel: update MQTT bridge from main** to update the bridge immediately. Previously saved IDs remain selectable. **Enter entity ID…** also works during initial MQTT setup or when the bridge is offline. Apply changes with **Save & restart**.
