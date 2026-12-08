@@ -185,6 +185,20 @@ script:
                   qos: 1
                   retain: true
 
+# Changes whenever a media player, light, fan or switch changes state or an
+# attribute such as the track title. The bridge then tells the panels, which
+# ask for fresh state at once instead of waiting for their ten-second poll.
+# Home Assistant re-evaluates this at most once a second.
+template:
+  - sensor:
+      - name: ESP Home Panel entity activity
+        unique_id: esp_home_panel_entity_activity
+        state: >-
+          {{ (states.media_player | list + states.light | list
+              + states.fan | list + states.switch | list)
+             | map(attribute='last_updated') | map('string') | sort | last
+             | default('none', true) }}
+
 automation:
   - id: esp_home_panel_mqtt_bridge
     alias: ESP Home Panel - MQTT bridge
@@ -204,17 +218,21 @@ automation:
       - trigger: mqtt
         topic: "{{ panel_base_topic }}/+/request_entities"
         id: request_entities
+      - trigger: state
+        entity_id: sensor.esp_home_panel_entity_activity
+        id: activity
 
     variables:
+      topic: "{{ trigger.topic | default('', true) }}"
       base_topic: >-
-        {% if '/cmd/' in trigger.topic %}
-          {{ trigger.topic.split('/cmd/')[0] }}
+        {% if '/cmd/' in topic %}
+          {{ topic.split('/cmd/')[0] }}
         {% else %}
-          {{ trigger.topic.rsplit('/', 1)[0] }}
+          {{ topic.rsplit('/', 1)[0] }}
         {% endif %}
       control: >-
-        {% if '/cmd/' in trigger.topic %}
-          {{ trigger.topic.split('/cmd/')[1] }}
+        {% if '/cmd/' in topic %}
+          {{ topic.split('/cmd/')[1] }}
         {% else %}
           request_state
         {% endif %}
@@ -412,6 +430,32 @@ automation:
                   kind: echo
                   entity: "{{ entity }}"
                   base_topic: "{{ base_topic }}"
+              # Alexa Media Player does not always learn promptly what a
+              # command started: ask it to refresh, then publish again.
+              - if:
+                  - condition: template
+                    value_template: "{{ entity in integration_entities('alexa_media') }}"
+                then:
+                  - delay:
+                      seconds: 2
+                  - action: homeassistant.update_entity
+                    target:
+                      entity_id: "{{ entity }}"
+                    continue_on_error: true
+                  - action: script.esp_home_panel_publish_state
+                    data:
+                      kind: echo
+                      entity: "{{ entity }}"
+                      base_topic: "{{ base_topic }}"
+
+          - conditions: "{{ trigger.id == 'activity' }}"
+            sequence:
+              - action: mqtt.publish
+                data:
+                  topic: "{{ panel_base_topic }}/changed"
+                  payload: "1"
+                  qos: 0
+                  retain: false
 
           - conditions: "{{ trigger.id == 'request_entities' }}"
             sequence:

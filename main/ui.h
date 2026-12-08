@@ -24,6 +24,8 @@ void ui_apply_overhead_state(bool on, uint8_t brightness);
 void ui_apply_fan_state(bool on);
 void ui_apply_echo_state(uint8_t volume, bool muted, bool playing,
                          const char *title, const char *artist);
+/* Track text only; leaves volume, mute and play/pause as they are. */
+void ui_apply_echo_media(const char *title, const char *artist);
 
 #ifdef __cplusplus
 }

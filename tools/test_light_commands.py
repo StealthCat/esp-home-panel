@@ -87,7 +87,36 @@ hold = package['script']['esp_home_panel_lux_hold']['sequence'][0]['repeat']['se
 assert [t['topic'] for t in hold] == ['{{ base_topic }}/sensor/illuminance/state', '{{ base_topic }}/cmd/{{ control }}']
 assert all('+' not in t['topic'] for t in hold)
 assert automation['trigger_variables']['panel_base_topic'] == 'home/7c-panel'
-assert all(t['topic'].startswith('{{ panel_base_topic }}/') for t in automation['triggers'])
+assert all(t['topic'].startswith('{{ panel_base_topic }}/') for t in automation['triggers'] if t['trigger'] == 'mqtt')
+# Home Assistant pushes "an entity changed" so the panel need not wait for its
+# poll: a sensor that changes with any media player, light, fan or switch
+# triggers the bridge, which tells every panel on the base topic.
+activity = package['template'][0]['sensor'][0]
+assert activity['name'] == 'ESP Home Panel entity activity'
+push = [t for t in automation['triggers'] if t['trigger'] != 'mqtt']
+assert push == [{'trigger': 'state', 'entity_id': 'sensor.esp_home_panel_entity_activity', 'id': 'activity'}]
+def activity_state(**domains):
+    states = {d: [{'last_updated': stamp} for stamp in domains.get(d, [])]
+              for d in ('media_player', 'light', 'fan', 'switch')}
+    return env.from_string(activity['state']).render(states=states).strip()
+assert activity_state() == 'none'
+before = activity_state(media_player=['2026-01-01 10:00:00'], light=['2026-01-01 09:00:00'])
+assert before == '2026-01-01 10:00:00'
+assert activity_state(media_player=['2026-01-01 10:00:00'], light=['2026-01-01 10:00:05']) != before
+assert activity_state(media_player=['2026-01-01 10:00:07'], light=['2026-01-01 09:00:00']) != before
+assert activity_state(media_player=['2026-01-01 10:00:00'], switch=['2026-01-01 10:00:09']) != before
+# A state trigger has no topic: the bridge's variables must still render.
+for name in ('topic', 'base_topic', 'control', 'entity', 'event_type'):
+    rendered = {}
+    for key, value in automation['variables'].items():
+        rendered[key] = env.from_string(value).render(trigger={'id': 'activity'}, **rendered).strip()
+assert rendered['topic'] == '' and rendered['entity'] == ''
+nudge = next(b for b in automation['actions'][0]['choose'] if b['conditions'] == "{{ trigger.id == 'activity' }}")
+assert nudge['sequence'] == [{'action': 'mqtt.publish', 'data': {
+    'topic': '{{ panel_base_topic }}/changed', 'payload': '1', 'qos': 0, 'retain': False}}]
+assert 'make_topic(base, "/changed")' in source and 'mqtt_subscribe_logged(s_topic_changed, 0);' in source
+assert ('int64_t interval_us = s_state_nudged ? STATE_NUDGE_MIN_INTERVAL_US : 10LL * 1000LL * 1000LL;' in source
+        and '#define STATE_NUDGE_MIN_INTERVAL_US (2000LL * 1000LL)' in source)
 # The panel re-sends its Auto state on every broker connection and Home
 # Assistant birth: this cancels holds left from before a reboot and restores
 # holds that a Home Assistant restart ended.
@@ -124,6 +153,16 @@ play = next(b for b in echo['sequence'][0]['choose'] if 'play_pause' in b['condi
 assert play['sequence'][0]['action'] == 'media_player.media_play' and play['sequence'][0]['continue_on_error']
 resume = play['sequence'][1]
 assert "integration_entities('alexa_media')" in resume['if'][0]['value_template']
+# After any Echo command the integration is asked to refresh, and the state is
+# published again, so the track text follows within a few seconds.
+refresh = echo['sequence'][-1]
+assert "integration_entities('alexa_media')" in refresh['if'][0]['value_template']
+assert [step.get('action', 'delay') for step in refresh['then']] == [
+    'delay', 'homeassistant.update_entity', 'script.esp_home_panel_publish_state']
+assert refresh['then'][0]['delay'] == {'seconds': 2} and refresh['then'][1]['continue_on_error']
+# Track text is shown even while the optimistic hold ignores the rest.
+held = source.index('if (state_update_is_held(CONTROL_ALEXA,')
+assert source.index('ui_apply_echo_media(title, artist);', held) < source.index('return;', held)
 assert resume['then'] == [{'action': 'media_player.play_media', 'target': {'entity_id': '{{ entity }}'},
                            'data': {'media_content_type': 'custom', 'media_content_id': 'resume'},
                            'continue_on_error': True}]

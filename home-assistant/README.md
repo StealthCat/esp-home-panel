@@ -126,7 +126,7 @@ curl -fsSL https://raw.githubusercontent.com/StealthCat/esp-home-panel/main/ha.s
 
 The [installer](../ha.sh) enables the standard `packages` directory if needed, installs the bridge and its updater, then runs `ha core check`. A successful check restarts Home Assistant Core once. If the check fails, the installer restores the configuration it changed and exits before restarting.
 
-The updater tracks `home-assistant/esp_home_panel.yaml` from the latest published firmware release, so the bridge matches released firmware rather than unreleased work on `main`. It checks at startup and every day at **03:07** in Home Assistant’s time zone. When the file changes, the updater backs up the previous copy to `/config/esp_panel_updater/previous-bridge.yaml`, installs the update, and reloads scripts and automations. An unchanged file skips the reload.
+The updater tracks `home-assistant/esp_home_panel.yaml` from the latest published firmware release, so the bridge matches released firmware rather than unreleased work on `main`. It checks at startup and every day at **03:07** in Home Assistant’s time zone. When the file changes, the updater backs up the previous copy to `/config/esp_panel_updater/previous-bridge.yaml`, installs the update, and reloads scripts, automations and template entities (updaters installed before 1.8.0 reload only scripts and automations; re-run the installer to update the updater). An unchanged file skips the reload.
 
 To check immediately, open **Settings → Automations & scenes**, select **ESP Home Panel: update MQTT bridge from the latest release**, and choose **Run actions**. Use the manual installation below for a custom package layout or local bridge edits (including a different `panel_base_topic`), since automatic updates replace the bridge YAML with the upstream copy.
 
@@ -166,6 +166,13 @@ The included bridge listens to:
 home/7c-panel/+/cmd/+
 home/7c-panel/+/request_state
 ```
+
+and publishes `home/7c-panel/changed` to all panels when a media player, light,
+fan or switch changes, including attributes such as the track title. A panel
+then asks for fresh state at once (at most every two seconds) instead of
+waiting for its ten-second poll. The signal comes from the package's
+`sensor.esp_home_panel_entity_activity` template sensor, which first appears
+after a Home Assistant restart; until then panels rely on the poll.
 
 The `+` is the panel ID.
 
@@ -227,6 +234,11 @@ consistently expose a working mute service. Play/pause is sent as explicit
 the Alexa Media Player integration can stay silent after `media_play` once a
 paused session has gone idle, while its entity still reports `playing`, so for
 those entities the bridge also sends Alexa the custom command `resume`.
+
+After any Echo command the bridge asks an Alexa Media Player entity to refresh
+two seconds later and publishes its state again, so the title and artist follow
+the command. The panel shows new track text even while it is still waiting for
+a touched control to be confirmed.
 
 Every state message carries `available`, false when the entity does not exist
 or is `unavailable`; the panel then shows that control as Offline.

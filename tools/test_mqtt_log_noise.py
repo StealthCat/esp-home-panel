@@ -40,6 +40,8 @@ static const char *s_topic_state_tapo = "p/state/tapo", *s_topic_state_overhead 
 static const char *s_topic_state_fan = "p/state/fan", *s_topic_state_echo = "p/state/echo";
 static const char *s_topic_entity_page = "p/entity_page", *s_topic_ha_status = "homeassistant/status";
 static const char *s_topic_refresh_command = "p/refresh";
+static const char *s_topic_changed = "base/changed";
+static volatile bool s_state_nudged;
 static bool topic_equals(esp_mqtt_event_handle_t e, const char *t)
 { return (int)strlen(t) == e->topic_len && !memcmp(t, e->topic, (size_t)e->topic_len); }
 static bool payload_equals(esp_mqtt_event_handle_t e, const char *t)
@@ -91,6 +93,10 @@ int main(void)
     assert(logged == 9 && requests == 1);
     deliver("homeassistant/status", "online");
     assert(logged == 11 && requests == 2);
+    /* "Something changed" from Home Assistant is frequent: no log line, and
+     * the request it prompts is left to the rate-limited poll. */
+    deliver("base/changed", "1");
+    assert(logged == 11 && requests == 2 && applied == 9 && s_state_nudged);
     /* A new broker session logs each control's state once more. */
     rx_repeat_reset();
     deliver("p/state/fan", "{\"on\":false}");

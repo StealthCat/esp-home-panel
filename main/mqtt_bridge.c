@@ -41,6 +41,8 @@ static char *s_topic_request_state;
 static char *s_topic_entity_request;
 static char *s_topic_entity_page;
 static char *s_topic_refresh_command;
+static char *s_topic_changed; /* shared by all panels: an entity changed */
+static volatile bool s_state_nudged;
 
 static char *s_topic_presence;
 static char *s_topic_presence_availability;
@@ -81,6 +83,7 @@ typedef enum {
 #define STATE_HOLD_MIN_US      (900LL * 1000LL)
 #define STATE_HOLD_MAX_US      (6000LL * 1000LL)
 #define STATE_REFRESH_DELAY_US (1200LL * 1000LL)
+#define STATE_NUDGE_MIN_INTERVAL_US (2000LL * 1000LL)
 #define STATE_LEVEL_TOLERANCE  2 /* percent: Home Assistant rounds via 0-255 */
 
 typedef struct {
@@ -232,6 +235,8 @@ static esp_err_t build_topics(const panel_settings_t *settings)
         if (!dst) return ESP_ERR_NO_MEM; \
     } while (0)
 
+    if (!s_topic_changed) s_topic_changed = make_topic(base, "/changed");
+    if (!s_topic_changed) return ESP_ERR_NO_MEM;
     MAKE_TOPIC(s_topic_state_tapo, "/state/tapo");
     MAKE_TOPIC(s_topic_state_overhead, "/state/overhead");
     MAKE_TOPIC(s_topic_state_fan, "/state/fan");
@@ -427,13 +432,15 @@ static void handle_state_message(esp_mqtt_event_handle_t event)
         uint8_t volume = clamp_pct(json_int(root, "volume", 0));
         bool muted = json_bool(root, "muted", false);
         bool playing = json_bool(root, "playing", false);
-        if (state_update_is_held(CONTROL_ALEXA, s_topic_state_echo, playing, volume)) {
-            cJSON_Delete(root);
-            return;
-        }
         const char *title = json_string(root, "title");
         const char *artist = json_string(root, "artist");
         if (!artist[0]) artist = json_string(root, "author");
+        if (state_update_is_held(CONTROL_ALEXA, s_topic_state_echo, playing, volume)) {
+            /* The hold protects what was touched, not the track text. */
+            ui_apply_echo_media(title, artist);
+            cJSON_Delete(root);
+            return;
+        }
         if (!s_rx_repeat) ESP_LOGI(TAG,
                  "MQTT APPLY alexa volume=%u muted=%d playing=%d title=\"%s\" artist=\"%s\"",
                  volume, muted, playing, title, artist);
@@ -886,9 +893,13 @@ static void dispatch_data(esp_mqtt_event_handle_t event)
     /* The entity catalogue for the settings page is every entity in Home
      * Assistant, a page at a time: none of it belongs in the device log. */
     bool catalogue = topic_equals(event, s_topic_entity_page);
-    if (!s_rx_repeat && !catalogue) log_rx_event(event);
+    /* Home Assistant says some entity changed: routine, and frequent. */
+    bool changed = topic_equals(event, s_topic_changed);
+    if (!s_rx_repeat && !catalogue && !changed) log_rx_event(event);
 
-    if (catalogue) {
+    if (changed) {
+        s_state_nudged = true; /* mqtt_bridge_poll() asks for state */
+    } else if (catalogue) {
         accept_entity_page(event);
     } else if (topic_equals(event, s_topic_ha_status)) {
         if (payload_equals(event, "online")) {
@@ -997,6 +1008,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         mqtt_subscribe_logged(s_topic_state_echo, 1);
         mqtt_subscribe_logged(s_topic_ha_status, 1);
         mqtt_subscribe_logged(s_topic_refresh_command, 1);
+        mqtt_subscribe_logged(s_topic_changed, 0);
 
         mqtt_publish_logged(s_topic_availability, "online", 1, 1);
         publish_home_assistant_discovery();
@@ -1238,8 +1250,11 @@ void mqtt_bridge_poll(void)
         return;
     }
 
-    if (s_last_state_request_us == 0 ||
-        now - s_last_state_request_us >= 10LL * 1000LL * 1000LL) {
+    /* Poll every ten seconds, or two seconds after the last request when Home
+     * Assistant reports a change (bridges before 1.8.0 never do). */
+    int64_t interval_us = s_state_nudged ? STATE_NUDGE_MIN_INTERVAL_US : 10LL * 1000LL * 1000LL;
+    if (s_last_state_request_us == 0 || now - s_last_state_request_us >= interval_us) {
+        s_state_nudged = false;
         publish_state_request(false);
     }
 }
