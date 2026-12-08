@@ -53,6 +53,9 @@ void app_main(void)
     esp_reset_reason_t reset = esp_reset_reason();
     /* First, so everything this boot logs can be read from the web page. */
     log_buffer_start(panel_reset_reason_text(reset));
+    /* One "Certificate validated" line per HTTPS request (every weather poll)
+     * pushes everything else out of the device log. Failures still show. */
+    esp_log_level_set("esp-x509-crt-bundle", ESP_LOG_WARN);
     ota_update_boot_begin();
     if (reset == ESP_RST_BROWNOUT || reset == ESP_RST_PANIC || reset == ESP_RST_INT_WDT ||
         reset == ESP_RST_TASK_WDT || reset == ESP_RST_WDT) {

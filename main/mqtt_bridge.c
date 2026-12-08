@@ -386,6 +386,8 @@ static void handle_state_message(esp_mqtt_event_handle_t event)
     }
 
     if (topic_equals(event, s_topic_state_tapo)) {
+        /* Bridges before 1.7.3 do not report availability. */
+        ui_set_control_available(UI_CONTROL_TAPO, json_bool(root, "available", true));
         bool on = json_bool(root, "on", false);
         uint8_t brightness = clamp_pct(json_int(root, "brightness", 0));
         if (state_update_is_held(CONTROL_TAPO, s_topic_state_tapo, on, brightness)) {
@@ -399,6 +401,8 @@ static void handle_state_message(esp_mqtt_event_handle_t event)
                  on, brightness, r, g, b);
         ui_apply_tapo_state(on, brightness, r, g, b);
     } else if (topic_equals(event, s_topic_state_overhead)) {
+        /* Bridges before 1.7.3 do not report availability. */
+        ui_set_control_available(UI_CONTROL_OVERHEAD, json_bool(root, "available", true));
         bool on = json_bool(root, "on", false);
         uint8_t brightness = clamp_pct(json_int(root, "brightness", 0));
         if (state_update_is_held(CONTROL_OVERHEAD, s_topic_state_overhead, on, brightness)) {
@@ -408,6 +412,8 @@ static void handle_state_message(esp_mqtt_event_handle_t event)
         if (!s_rx_repeat) ESP_LOGI(TAG, "MQTT APPLY overhead on=%d brightness=%u", on, brightness);
         ui_apply_overhead_state(on, brightness);
     } else if (topic_equals(event, s_topic_state_fan)) {
+        /* Bridges before 1.7.3 do not report availability. */
+        ui_set_control_available(UI_CONTROL_FAN, json_bool(root, "available", true));
         bool on = json_bool(root, "on", false);
         if (state_update_is_held(CONTROL_FAN, s_topic_state_fan, on, -1)) {
             cJSON_Delete(root);
@@ -416,6 +422,8 @@ static void handle_state_message(esp_mqtt_event_handle_t event)
         if (!s_rx_repeat) ESP_LOGI(TAG, "MQTT APPLY fan on=%d", on);
         ui_apply_fan_state(on);
     } else if (topic_equals(event, s_topic_state_echo)) {
+        /* Bridges before 1.7.3 do not report availability. */
+        ui_set_control_available(UI_CONTROL_ALEXA, json_bool(root, "available", true));
         uint8_t volume = clamp_pct(json_int(root, "volume", 0));
         bool muted = json_bool(root, "muted", false);
         bool playing = json_bool(root, "playing", false);
@@ -1223,10 +1231,9 @@ void mqtt_bridge_poll(void)
 
     if (s_state_refresh_due_us > 0) {
         if (now >= s_state_refresh_due_us) {
-            ESP_LOGI(TAG, "MQTT requesting post-command state reconciliation");
             /* Keep asking while a change is still unconfirmed. */
             s_state_refresh_due_us = state_hold_active() ? now + STATE_REFRESH_DELAY_US : 0;
-            publish_state_request(true);
+            publish_state_request(false);
         }
         return;
     }

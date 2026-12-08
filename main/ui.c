@@ -86,6 +86,7 @@ enum {
     UI_PENDING_OVERHEAD = 1u << 3,
     UI_PENDING_FAN      = 1u << 4,
     UI_PENDING_ALEXA    = 1u << 5,
+    UI_PENDING_STATUS   = 1u << 6,
 };
 
 typedef struct {
@@ -93,6 +94,7 @@ typedef struct {
 
     bool network_online;
     bool mqtt_online;
+    uint8_t unavailable; /* bit per ui_control_t */
 
     bool tapo_on;
     uint8_t tapo_brightness;
@@ -1002,7 +1004,6 @@ static void create_echo_card(lv_obj_t *root)
     lv_obj_t *card = make_card(root, 404, 274, 382, 192);
 
     const int title_x = T->magic ? 100 : 70;
-    const int status_x = 284;
 
     if (T->magic) {
         add_theme_sprite(card, THEME_ART_MAGIC_OWL, 16, 5, true);
@@ -1018,7 +1019,10 @@ static void create_echo_card(lv_obj_t *root)
         make_label(card, LV_SYMBOL_VOLUME_MAX, 22, 18,
                    &lv_font_montserrat_22, T->accent);
     }
-    make_status_dot(card, &s_echo_status, status_x, 19);
+    /* Right-aligned to the card edge so the longest status still fits. */
+    make_status_dot(card, &s_echo_status, 236, 19);
+    lv_obj_set_width(s_echo_status, 130);
+    lv_obj_set_style_text_align(s_echo_status, LV_TEXT_ALIGN_RIGHT, 0);
 
     /* Two independent marquee lines keep long titles/authors inside the card. */
     const int metadata_width = (T->kittens ? 302 : 364) - title_x;
@@ -1115,11 +1119,53 @@ static void create_header(lv_obj_t *root)
 
 }
 
-static void set_entity_status(lv_obj_t *label, const char *text, bool online)
+#define STATUS_OFFLINE_COLOR 0xFF5A5A
+
+static bool s_status_mqtt_online = true; /* until the bridge says otherwise */
+static uint8_t s_status_seen;        /* bit per ui_control_t: state received */
+static uint8_t s_status_unavailable; /* bit per ui_control_t */
+
+static void set_entity_status(lv_obj_t *label, const char *text, uint32_t color)
 {
     if (!label) return;
-    lv_label_set_text(label, text);
-    lv_obj_set_style_text_color(label, c(online ? T->online : T->muted), 0);
+    /* Runs every second: leave an unchanged label alone so nothing redraws. */
+    if (strcmp(lv_label_get_text(label), text) != 0) lv_label_set_text(label, text);
+    if ((lv_color_to_u32(lv_obj_get_style_text_color(label, 0)) & 0xFFFFFF) != (color & 0xFFFFFF)) {
+        lv_obj_set_style_text_color(label, c(color), 0);
+    }
+}
+
+/*
+ * The line under each control's title:
+ *   Not Configured  no entity chosen for it in the settings
+ *   Offline         no MQTT connection, or Home Assistant cannot reach the entity
+ *   Waiting         connected, no state received yet
+ *   Online          state received
+ */
+static void refresh_entity_statuses(void)
+{
+    const panel_settings_t *cfg = settings_get();
+    const struct { lv_obj_t *label; const char *entity; } rows[UI_CONTROL_COUNT] = {
+        [UI_CONTROL_TAPO] = {s_tapo_status, cfg ? cfg->ha_tapo_entity : ""},
+        [UI_CONTROL_OVERHEAD] = {s_overhead_status, cfg ? cfg->ha_overhead_entity : ""},
+        [UI_CONTROL_FAN] = {s_fan_status, cfg ? cfg->ha_fan_entity : ""},
+        [UI_CONTROL_ALEXA] = {s_echo_status, cfg ? cfg->ha_echo_entity : ""},
+    };
+    for (int i = 0; i < UI_CONTROL_COUNT; ++i) {
+        uint8_t bit = (uint8_t)(1u << i);
+        if (!rows[i].entity[0]) set_entity_status(rows[i].label, "Not Configured", T->text);
+        else if (!s_status_mqtt_online || (s_status_unavailable & bit))
+            set_entity_status(rows[i].label, "Offline", STATUS_OFFLINE_COLOR);
+        else if (!(s_status_seen & bit)) set_entity_status(rows[i].label, "Waiting", T->muted);
+        else set_entity_status(rows[i].label, "Online", T->online);
+    }
+}
+
+/* Settings can change at any time from the web page. */
+static void entity_status_timer_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    refresh_entity_statuses();
 }
 
 static void pending_state_timer_cb(lv_timer_t *timer)
@@ -1146,16 +1192,15 @@ static void pending_state_timer_cb(lv_timer_t *timer)
     }
 
     if (pending.dirty & UI_PENDING_MQTT) {
-        const char *status = pending.mqtt_online ? "Waiting" : "Offline";
-        set_entity_status(s_tapo_status, status, false);
-        set_entity_status(s_overhead_status, status, false);
-        set_entity_status(s_fan_status, status, false);
-        set_entity_status(s_echo_status, status, false);
+        s_status_mqtt_online = pending.mqtt_online;
+        s_status_seen = 0; /* state must arrive again after a (re)connect */
     }
-    if (pending.dirty & UI_PENDING_TAPO) set_entity_status(s_tapo_status, "Online", true);
-    if (pending.dirty & UI_PENDING_OVERHEAD) set_entity_status(s_overhead_status, "Online", true);
-    if (pending.dirty & UI_PENDING_FAN) set_entity_status(s_fan_status, "Online", true);
-    if (pending.dirty & UI_PENDING_ALEXA) set_entity_status(s_echo_status, "Online", true);
+    if (pending.dirty & UI_PENDING_TAPO) s_status_seen |= 1u << UI_CONTROL_TAPO;
+    if (pending.dirty & UI_PENDING_OVERHEAD) s_status_seen |= 1u << UI_CONTROL_OVERHEAD;
+    if (pending.dirty & UI_PENDING_FAN) s_status_seen |= 1u << UI_CONTROL_FAN;
+    if (pending.dirty & UI_PENDING_ALEXA) s_status_seen |= 1u << UI_CONTROL_ALEXA;
+    s_status_unavailable = pending.unavailable;
+    refresh_entity_statuses();
 
     if ((pending.dirty & UI_PENDING_TAPO) &&
         s_tapo_switch && s_tapo_slider && s_tapo_pct) {
@@ -1357,6 +1402,7 @@ esp_err_t ui_start(esp_lcd_panel_handle_t panel, esp_lcd_touch_handle_t touch)
     create_display_behavior();
 
     lv_timer_create(pending_state_timer_cb, 20, NULL);
+    lv_timer_create(entity_status_timer_cb, 1000, NULL);
     lv_timer_create(light_auto_availability_cb, 500, NULL);
     lv_timer_create(clock_timer_cb, 1000, NULL);
     clock_timer_cb(NULL);
@@ -1381,6 +1427,16 @@ void ui_set_mqtt_online(bool online)
     portENTER_CRITICAL(&s_pending_ui_mux);
     s_pending_ui.mqtt_online = online;
     s_pending_ui.dirty |= UI_PENDING_MQTT;
+    portEXIT_CRITICAL(&s_pending_ui_mux);
+}
+
+void ui_set_control_available(ui_control_t control, bool available)
+{
+    if (control < 0 || control >= UI_CONTROL_COUNT) return;
+    portENTER_CRITICAL(&s_pending_ui_mux);
+    if (available) s_pending_ui.unavailable &= (uint8_t)~(1u << control);
+    else s_pending_ui.unavailable |= (uint8_t)(1u << control);
+    s_pending_ui.dirty |= UI_PENDING_STATUS;
     portEXIT_CRITICAL(&s_pending_ui_mux);
 }
 

@@ -106,6 +106,10 @@ script:
       base_topic:
         description: ESP Home Panel MQTT base topic
     sequence:
+      # False when the entity does not exist or its device cannot be reached;
+      # the panel then shows the control as Offline.
+      - variables:
+          available: "{{ (states[entity] | default(none)) is not none and not is_state(entity, 'unavailable') }}"
       - choose:
           - conditions: "{{ kind == 'tapo' and entity.startswith('light.') }}"
             sequence:
@@ -120,6 +124,7 @@ script:
                   payload: >-
                     {{ {
                       "on": is_state(entity, "on"),
+                      "available": available,
                       "brightness": brightness_pct | int,
                       "r": rgb[0] | int,
                       "g": rgb[1] | int,
@@ -140,6 +145,7 @@ script:
                   payload: >-
                     {{ {
                       "on": is_state(entity, "on"),
+                      "available": available,
                       "brightness": brightness_pct | int
                     } | to_json }}
                   qos: 1
@@ -151,7 +157,7 @@ script:
                 data:
                   topic: "{{ base_topic }}/state/fan"
                   payload: >-
-                    {{ {"on": is_state(entity, "on")} | to_json }}
+                    {{ {"on": is_state(entity, "on"), "available": available} | to_json }}
                   qos: 1
                   retain: true
 
@@ -172,6 +178,7 @@ script:
                         or ((volume_pct | int) == 0)
                       ),
                       "playing": is_state(entity, "playing"),
+                      "available": available,
                       "title": (state_attr(entity, "media_title") or "") | string,
                       "artist": (state_attr(entity, "media_artist") or state_attr(entity, "media_album_artist") or state_attr(entity, "media_author") or "") | string
                     } | to_json }}
@@ -363,29 +370,22 @@ automation:
                         target:
                           entity_id: "{{ entity }}"
                         continue_on_error: true
-                      # An Echo drops its session some time after a pause, and
-                      # then ignores "play". Alexa Media Player entities accept
-                      # the spoken command instead: if playback has not started
-                      # after a few seconds, send "resume" as a custom command.
+                      # Alexa Media Player reports "playing" after media_play
+                      # even when the Echo stays silent, which happens once a
+                      # paused session has gone idle. The typed command
+                      # "resume" is handled like the spoken one and restarts
+                      # it, and does nothing to music that is already playing.
                       - if:
                           - condition: template
                             value_template: "{{ entity in integration_entities('alexa_media') }}"
                         then:
-                          - wait_template: "{{ is_state(entity, 'playing') }}"
-                            timeout:
-                              seconds: 3
-                            continue_on_timeout: true
-                          - if:
-                              - condition: template
-                                value_template: "{{ not is_state(entity, 'playing') }}"
-                            then:
-                              - action: media_player.play_media
-                                target:
-                                  entity_id: "{{ entity }}"
-                                data:
-                                  media_content_type: custom
-                                  media_content_id: resume
-                                continue_on_error: true
+                          - action: media_player.play_media
+                            target:
+                              entity_id: "{{ entity }}"
+                            data:
+                              media_content_type: custom
+                              media_content_id: resume
+                            continue_on_error: true
 
                   - conditions: "{{ event_type == 'play_pause' and not (trigger.payload_json.playing | bool) }}"
                     sequence:

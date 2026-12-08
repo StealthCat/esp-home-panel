@@ -90,6 +90,8 @@ int main(int argc,char **argv) {
     config.weather_enabled=1;
     config.touch_wake_minutes=2;
     config.sleep_delay_seconds=60;
+    strcpy(config.ha_tapo_entity,"light.strips");strcpy(config.ha_overhead_entity,"light.overhead");
+    strcpy(config.ha_fan_entity,"fan.ceiling");strcpy(config.ha_echo_entity,"media_player.echo");
     assert(ui_start(NULL,NULL)==ESP_OK);
     assert(strcmp(lv_label_get_text(s_tapo_status),"Waiting")==0);
     for (int i = 0; i < PANEL_COLOR_PRESET_COUNT; ++i) {
@@ -134,6 +136,22 @@ int main(int argc,char **argv) {
     assert(echo_commands==6);
     ui_set_mqtt_online(false);pending_state_timer_cb(NULL);
     assert(strcmp(lv_label_get_text(s_echo_status),"Offline")==0);
+    assert((lv_color_to_u32(lv_obj_get_style_text_color(s_echo_status,0))&0xFFFFFF)==STATUS_OFFLINE_COLOR);
+    ui_set_mqtt_online(true);pending_state_timer_cb(NULL);
+    assert(strcmp(lv_label_get_text(s_echo_status),"Waiting")==0);
+    /* Home Assistant cannot reach the entity: Offline in red, until it can. */
+    ui_set_control_available(UI_CONTROL_FAN,false);ui_apply_fan_state(false);pending_state_timer_cb(NULL);
+    assert(strcmp(lv_label_get_text(s_fan_status),"Offline")==0);
+    assert((lv_color_to_u32(lv_obj_get_style_text_color(s_fan_status,0))&0xFFFFFF)==STATUS_OFFLINE_COLOR);
+    assert(strcmp(lv_label_get_text(s_echo_status),"Waiting")==0);
+    ui_set_control_available(UI_CONTROL_FAN,true);ui_apply_fan_state(true);pending_state_timer_cb(NULL);
+    assert(strcmp(lv_label_get_text(s_fan_status),"Online")==0);
+    /* No entity chosen: Not Configured in the text colour, whatever arrives. */
+    config.ha_overhead_entity[0]='\0';ui_apply_overhead_state(true,60);pending_state_timer_cb(NULL);
+    assert(strcmp(lv_label_get_text(s_overhead_status),"Not Configured")==0);
+    assert((lv_color_to_u32(lv_obj_get_style_text_color(s_overhead_status,0))&0xFFFFFF)==(T->text&0xFFFFFF));
+    strcpy(config.ha_overhead_entity,"light.overhead");entity_status_timer_cb(NULL);
+    assert(strcmp(lv_label_get_text(s_overhead_status),"Online")==0);
     ui_set_mqtt_online(true);ui_apply_tapo_state(true,80,0,255,0);
     ui_apply_overhead_state(true,60);ui_apply_fan_state(true);
     ui_apply_echo_state(70,false,false,"Midnight City","M83");pending_state_timer_cb(NULL);

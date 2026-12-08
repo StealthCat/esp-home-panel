@@ -224,9 +224,12 @@ Alexa mute is implemented as volume 0 / restore-volume instead of
 `media_player.volume_mute`, because Alexa media-player entities do not
 consistently expose a working mute service. Play/pause is sent as explicit
 `media_player.media_play` or `media_player.media_pause` actions. An Echo from
-the Alexa Media Player integration can ignore `media_play` once a paused
-session has gone idle, so when it is still not playing three seconds after
-Play, the bridge also sends Alexa the custom command `resume`.
+the Alexa Media Player integration can stay silent after `media_play` once a
+paused session has gone idle, while its entity still reports `playing`, so for
+those entities the bridge also sends Alexa the custom command `resume`.
+
+Every state message carries `available`, false when the entity does not exist
+or is `unavailable`; the panel then shows that control as Offline.
 
 The panel updates controls optimistically when touched. State messages that
 disagree with the change just made are ignored until Home Assistant reports
