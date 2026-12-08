@@ -16,9 +16,11 @@ MQTT package alongside firmware to enable track navigation.
 
 Each sprite is fitted without stretching. Decoration stays inside its parent
 bounds and cannot intercept touch events. The color wheel has an ARGB canvas,
-so its corners blend with the theme. Status starts at Waiting, changes to Online
-when an entity state arrives, and changes to Offline on MQTT disconnection.
-Online indicates a received state, not an independently polled device heartbeat.
+so its corners blend with the theme. Each control's status reads Not Configured (text
+colour) when no entity is chosen for it in the settings, Offline (red) on MQTT
+disconnection or when Home Assistant reports the entity unavailable, Waiting
+until the first state arrives, and Online afterwards. Online indicates a
+received state, not an independently polled device heartbeat.
 
 The configurable header title fills the former title/subtitle area in every
 theme, using Outfit SemiBold at 48 px. Capitalization is preserved as entered

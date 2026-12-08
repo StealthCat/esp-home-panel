@@ -98,7 +98,35 @@ def accepts(conditions, control, entity, kind=None):
     return env.from_string(conditions).render(trigger={'id': 'command'}, control=control,
                                               entity=entity, kind=kind).strip() == 'True'
 allowed = {'tapo': ['light.a'], 'overhead': ['light.a'], 'fan': ['fan.a', 'switch.a'], 'echo': ['media_player.a']}
-publishers = package['script']['esp_home_panel_publish_state']['sequence'][0]['choose']
+publish_sequence = package['script']['esp_home_panel_publish_state']['sequence']
+publishers = publish_sequence[-1]['choose']
+# Every state message says whether Home Assistant can reach the entity, and
+# the panel reads it before the optimistic hold can discard the message.
+available = publish_sequence[0]['variables']['available']
+class States(dict):
+    def __call__(self, entity): return self.get(entity, 'unknown')
+def is_available(known, entity):
+    known = States(known)
+    return env.from_string(available).render(
+        states={k: v for k, v in known.items()}, entity=entity,
+        is_state=lambda e, value: known(e) == value).strip() == 'True'
+assert is_available({'light.a': 'on'}, 'light.a') and is_available({'light.a': 'unknown'}, 'light.a')
+assert not is_available({'light.a': 'unavailable'}, 'light.a') and not is_available({}, 'light.gone')
+for b in publishers:
+    assert '"available": available' in b['sequence'][-1]['data']['payload'], b['conditions']
+for control in ('TAPO', 'OVERHEAD', 'FAN', 'ALEXA'):
+    seen = source.index('ui_set_control_available(UI_CONTROL_' + control + ', json_bool(root, "available", true));')
+    assert seen < source.index('state_update_is_held(CONTROL_' + control + ',', seen)
+# Alexa Media Player reports "playing" after media_play while the Echo stays
+# silent, so its entities are also sent the command "resume", unconditionally.
+echo = next(b for b in branches if "control == 'echo'" in b['conditions'])
+play = next(b for b in echo['sequence'][0]['choose'] if 'play_pause' in b['conditions'] and ' not ' not in b['conditions'])
+assert play['sequence'][0]['action'] == 'media_player.media_play' and play['sequence'][0]['continue_on_error']
+resume = play['sequence'][1]
+assert "integration_entities('alexa_media')" in resume['if'][0]['value_template']
+assert resume['then'] == [{'action': 'media_player.play_media', 'target': {'entity_id': '{{ entity }}'},
+                           'data': {'media_content_type': 'custom', 'media_content_id': 'resume'},
+                           'continue_on_error': True}]
 for control, good in allowed.items():
     branch = next(b for b in branches if "control == '"+control+"'" in b['conditions'])
     publisher = next(b for b in publishers if "kind == '"+control+"'" in b['conditions'])
