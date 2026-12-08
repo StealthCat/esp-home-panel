@@ -79,6 +79,10 @@ automation:
         value_template: "{{ result.stdout | trim == 'updated' }}"
       - action: script.reload
       - action: automation.reload
+      # The bridge's activity sensor; absent from Home Assistant until the
+      # template integration has been loaded once, hence continue_on_error.
+      - action: template.reload
+        continue_on_error: true
 YAML
     # Enable the standard package directory on a stock HAOS configuration.
     # Preserve other layouts so existing package includes are never overwritten.

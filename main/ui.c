@@ -87,6 +87,7 @@ enum {
     UI_PENDING_FAN      = 1u << 4,
     UI_PENDING_ALEXA    = 1u << 5,
     UI_PENDING_STATUS   = 1u << 6,
+    UI_PENDING_MEDIA    = 1u << 7,
 };
 
 typedef struct {
@@ -1250,7 +1251,10 @@ static void pending_state_timer_cb(lv_timer_t *timer)
             c(pending.alexa_muted ? T->accent : T->card_bg_2),
             0);
         set_echo_playing(pending.alexa_playing);
-
+        s_syncing = false;
+    }
+    if (pending.dirty & (UI_PENDING_ALEXA | UI_PENDING_MEDIA)) {
+        s_syncing = true;
         if (s_alexa_now_playing) {
             lv_label_set_text(
                 s_alexa_now_playing,
@@ -1466,6 +1470,17 @@ void ui_apply_fan_state(bool on)
     portENTER_CRITICAL(&s_pending_ui_mux);
     s_pending_ui.fan_on = on;
     s_pending_ui.dirty |= UI_PENDING_FAN;
+    portEXIT_CRITICAL(&s_pending_ui_mux);
+}
+
+void ui_apply_echo_media(const char *title, const char *artist)
+{
+    portENTER_CRITICAL(&s_pending_ui_mux);
+    strlcpy(s_pending_ui.alexa_title, title ? title : "",
+            sizeof(s_pending_ui.alexa_title));
+    strlcpy(s_pending_ui.alexa_artist, artist ? artist : "",
+            sizeof(s_pending_ui.alexa_artist));
+    s_pending_ui.dirty |= UI_PENDING_MEDIA;
     portEXIT_CRITICAL(&s_pending_ui_mux);
 }
 

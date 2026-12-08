@@ -118,6 +118,11 @@ int main(int argc,char **argv) {
     pending_state_timer_cb(NULL);
     assert(lv_label_get_long_mode(s_alexa_now_playing)==LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
     assert(lv_label_get_long_mode(s_alexa_artist)==LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+    /* Track text alone changes nothing else on the card. */
+    ui_apply_echo_media("Next Song","Someone");pending_state_timer_cb(NULL);
+    assert(strcmp(lv_label_get_text(s_alexa_now_playing),"Next Song")==0);
+    assert(strcmp(lv_label_get_text(s_alexa_artist),"Someone")==0);
+    assert(lv_slider_get_value(s_echo_slider)==70);
     ui_apply_echo_state(70,false,false,"", "");pending_state_timer_cb(NULL);
     assert(strcmp(lv_label_get_text(s_alexa_now_playing),"Nothing playing")==0);
     assert(strcmp(lv_label_get_text(s_alexa_artist),"")==0);
