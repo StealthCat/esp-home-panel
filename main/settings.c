@@ -122,10 +122,11 @@ static void load_defaults(panel_settings_t *cfg)
     cfg->weather_poll_minutes = 5;
     cfg->theme = default_theme();
     cfg->backlight_percent = CONFIG_PANEL_BACKLIGHT;
-    cfg->quiet_hours_enabled = 0;
+    /* On unless turned off: at night the screen goes dark until touched. */
+    cfg->quiet_hours_enabled = 1;
     cfg->quiet_idle_seconds = 30;
-    cfg->quiet_start_minute = 22 * 60;
-    cfg->quiet_end_minute = 7 * 60;
+    cfg->quiet_start_minute = 20 * 60;
+    cfg->quiet_end_minute = 8 * 60;
 }
 
 static void load_string(nvs_handle_t nvs, const char *key, char *dst, size_t dst_size)

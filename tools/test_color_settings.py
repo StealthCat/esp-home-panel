@@ -361,7 +361,11 @@ int main(void) {
     {
         assert(settings_reset()==ESP_OK && settings_init()==ESP_OK);
         const panel_settings_t *c=settings_get();
-        assert(!c->quiet_hours_enabled && c->quiet_idle_seconds==30 && c->quiet_start_minute==22*60 && c->quiet_end_minute==7*60);
+        assert(c->quiet_hours_enabled==1 && c->quiet_idle_seconds==30 && c->quiet_start_minute==20*60 && c->quiet_end_minute==8*60);
+        /* On by default, so turning it off must survive a restart. */
+        post("quiet_hours_enabled=0");
+        assert(status==200 && settings_init()==ESP_OK && !settings_get()->quiet_hours_enabled);
+        c=settings_get();
         post("quiet_hours_enabled=1&quiet_start=21%3A30&quiet_end=06%3A45&quiet_idle_seconds=45");
         assert(status==200 && settings_init()==ESP_OK);
         c=settings_get();

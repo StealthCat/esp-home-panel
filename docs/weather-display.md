@@ -12,7 +12,7 @@ keep their existing display behavior. Save settings and allow the panel to resta
 - **Stay awake after touch:** 1–30 minutes, default 2. Any interaction extends
   this period. Presence keeps the display awake. The first touch on a dark
   display only wakes it, including when that touch lands on a light switch.
-- **Touch-only hours:** off by default. Pick a daily window (default 22:00–07:00)
+- **Touch-only hours:** on by default. Pick a daily window (default 20:00–08:00)
   and an inactivity timeout (10–255 seconds, default 30). During the window the
   screen turns off once nobody has touched it for that long, and **only a touch
   wakes it**: the presence sensor neither keeps it on nor wakes it, so walking
