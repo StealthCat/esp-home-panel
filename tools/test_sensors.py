@@ -73,6 +73,24 @@ int main(void) {
  assert(strstr(sensors_ambient_light_status(),"saturated"));
  now+=1000000;raw=3000;sensors_poll();assert(sensors_ambient_light().available);
  assert(sensors_ambient_light().lux>raw*0.5376f); /* high-light correction */
+ /* Fast mode (a light on Auto): sample every 2 s whatever the setting, and
+    start at once, not after the rest of a long interval. */
+ { cfg.sensor_interval_seconds=10;int before;
+   now+=1000000;sensors_poll();before=reads;            /* next due in 10 s */
+   assert(sensors_ambient_light_interval_seconds()==10);
+   now+=3000000;sensors_poll();assert(reads==before);
+   sensors_ambient_light_fast(true);assert(sensors_ambient_light_interval_seconds()==2);
+   sensors_poll();assert(reads==before);                /* pulled in to 2 s from now */
+   now+=2000000;sensors_poll();assert(reads==before+1);
+   now+=1900000;sensors_poll();assert(reads==before+1);
+   now+=100000;sensors_poll();assert(reads==before+2);
+   cfg.sensor_interval_seconds=1;assert(sensors_ambient_light_interval_seconds()==1); /* never slower than set */
+   cfg.sensor_interval_seconds=10;sensors_ambient_light_fast(false);
+   assert(sensors_ambient_light_interval_seconds()==10);
+   now+=2000000;sensors_poll();assert(reads==before+3); /* the read already scheduled */
+   now+=9900000;sensors_poll();assert(reads==before+3); /* then back to the setting */
+   now+=100000;sensors_poll();assert(reads==before+4);
+   cfg.sensor_interval_seconds=1; }
  assert(adds==1); /* reuse handle, do not leak on reconnect */
  return 0;
 }

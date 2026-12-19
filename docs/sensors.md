@@ -62,7 +62,7 @@ If the settings page shows a hardware problem, or the last restart was a brownou
 ## Setup and Home Assistant
 
 1. Install this firmware, then open the panel's web settings.
-2. Under **Sensors**, select **VEML7700** and a reporting interval of 1–60 seconds (default 10).
+2. Under **Sensors**, select **VEML7700** and a reporting interval of 1–60 seconds (default 10). While Auto holds a light at a lux target the panel samples and reports every 2 seconds, unless the interval is already shorter, because each report produces one brightness correction.
 3. Configure the MQTT broker and discovery prefix as usual, then **Save & reboot**.
 4. In Home Assistant, open **Settings → Devices & services → MQTT**. The panel's existing device gains an **Ambient light** measurement in `lx`, with a stable per-panel unique ID. No YAML bridge changes are needed for this sensor.
 

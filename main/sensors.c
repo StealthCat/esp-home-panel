@@ -30,6 +30,20 @@ static void set_status(const char *status, esp_err_t error)
     else ESP_LOGI(TAG, "Light sensor 0x10: %s", status);
 }
 
+static volatile bool s_fast;
+
+void sensors_ambient_light_fast(bool fast)
+{
+    s_fast = fast;
+}
+
+unsigned sensors_ambient_light_interval_seconds(void)
+{
+    const panel_settings_t *cfg = settings_get();
+    unsigned seconds = cfg ? cfg->sensor_interval_seconds : 10;
+    return s_fast && seconds > SENSORS_FAST_INTERVAL_SECONDS ? SENSORS_FAST_INTERVAL_SECONDS : seconds;
+}
+
 ambient_light_reading_t sensors_ambient_light(void)
 {
     portENTER_CRITICAL(&s_lock);
@@ -56,8 +70,11 @@ static void ambient_light_poll(void)
     const panel_settings_t *cfg = settings_get();
     if (!cfg || !cfg->ambient_light_enabled) return;
     int64_t now = esp_timer_get_time();
+    int64_t interval_us = (int64_t)sensors_ambient_light_interval_seconds() * 1000000;
+    /* Fast mode just began: do not sit out the rest of a long interval. */
+    if (s_due_us > now + interval_us) s_due_us = now + interval_us;
     if (now < s_due_us) return;
-    s_due_us = now + (int64_t)cfg->sensor_interval_seconds * 1000000;
+    s_due_us = now + interval_us;
     i2c_master_bus_handle_t bus = board_7c_i2c_bus();
     if (!bus) {
         set_status("I2C bus unavailable", ESP_OK);

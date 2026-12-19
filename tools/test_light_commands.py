@@ -120,6 +120,11 @@ assert ('int64_t interval_us = s_state_nudged ? STATE_NUDGE_MIN_INTERVAL_US : 10
 # The panel re-sends its Auto state on every broker connection and Home
 # Assistant birth: this cancels holds left from before a reboot and restores
 # holds that a Home Assistant restart ended.
+# While either light is on Auto the lux sensor samples and reports faster,
+# and the report cadence follows the sensor's current interval.
+assert ('bool any_auto = s_light_auto[0].enabled || s_light_auto[1].enabled;' in source
+        and 'sensors_ambient_light_fast(any_auto);' in source
+        and '(int64_t)sensors_ambient_light_interval_seconds() * 1000000)) {\n        publish_ambient_light(false);' in source)
 assert source.count('resync_light_auto();') == 2 and '\\"auto\\":%s' in source
 # A command only reaches entities of its control's own domain: the payload
 # comes from MQTT, so it must not be able to switch arbitrary entities.
