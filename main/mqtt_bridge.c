@@ -1236,7 +1236,7 @@ void mqtt_bridge_poll(void)
     }
     if (cfg && cfg->ambient_light_enabled &&
         (s_last_sensor_publish_us == 0 || now - s_last_sensor_publish_us >=
-         (int64_t)cfg->sensor_interval_seconds * 1000000)) {
+         (int64_t)sensors_ambient_light_interval_seconds() * 1000000)) {
         publish_ambient_light(false);
         s_last_sensor_publish_us = now;
     }
@@ -1271,7 +1271,10 @@ bool mqtt_bridge_light_auto(bool strip, bool enabled, float lux_target)
     light_auto_t state = {enabled, enabled ? lux_target : 0};
     portENTER_CRITICAL(&s_light_auto_lock);
     s_light_auto[strip ? 1 : 0] = state;
+    bool any_auto = s_light_auto[0].enabled || s_light_auto[1].enabled;
     portEXIT_CRITICAL(&s_light_auto_lock);
+    /* Each lux report is one correction step: report faster while holding. */
+    sensors_ambient_light_fast(any_auto);
     if (!online || !entity[0]) return false;
     publish_light_auto(strip, state);
     return true;
